@@ -39,6 +39,8 @@
           "co2_entity": "CO2 intensity sensor (optional)",
           "outdoor_sensor": "Outdoor temperature sensor (optional, all zones)",
           "ventilation_sensor": "Ventilation supply temperature sensor (optional)",
+          "flow_temp_sensor": "Heating flow temperature sensor (optional)",
+          "flow_temp_reference_delta": "Flow temperature reference lift (K)",
           "price_optimize": "Enable price-aware scheduling",
           "mode": "Optimization profile",
           "horizon_hours": "Prediction horizon (hours)",
@@ -47,7 +49,9 @@
         },
         "data_description": {
           "outdoor_sensor": "Optional. A measured outdoor temperature (°C). It is used for learning and anchors the weather forecast at the current reading. A per-zone outdoor sensor still overrides it.",
-          "ventilation_sensor": "Optional. The ventilation system's supply/inlet air temperature (e.g. after the heater). The airflow is unknown, so this is only a qualitative disturbance input for the learned model; it is never used to compute energy. Leave empty if you do not have one."
+          "ventilation_sensor": "Optional. The ventilation system's supply/inlet air temperature (e.g. after the heater). The airflow is unknown, so this is only a qualitative disturbance input for the learned model; it is never used to compute energy. Leave empty if you do not have one.",
+          "flow_temp_sensor": "Optional. Supply temperature of the heating circuit (e.g. heat-pump mixing circuit flow). Only affects zones with a measured heat input: their heat input is scaled by how far the flow is above the room temperature, and a heating curve (flow vs outdoor temperature) is learned to forecast it.",
+          "flow_temp_reference_delta": "Flow-above-room lift (K) at which a duty of 100 % counts as 1.0 unit of heat input. Default 10."
         }
       },
       "add_zone": {
@@ -58,6 +62,11 @@
           "temp_sensor": "Temperature feedback sensor (optional)",
           "outdoor_sensor": "Outdoor temperature sensor (optional)",
           "irradiance_sensor": "Solar irradiance sensor (optional)",
+          "solar_forecast_entities": "Solar forecast sensors (optional)",
+          "solar_scale_w": "Solar scale (sensor units for full sun)",
+          "heat_input_entity": "Measured heat input (optional)",
+          "heat_input_attribute": "Heat input attribute (optional)",
+          "setpoint_lookahead_minutes": "Setpoint lookahead (min, measured heat input only)",
           "comfort_min": "Comfort minimum (°C)",
           "comfort_target": "Comfort target (°C)",
           "comfort_max": "Comfort maximum (°C)",
@@ -66,7 +75,12 @@
         },
         "data_description": {
           "outdoor_sensor": "Optional. A temperature sensor (°C). If omitted, the outdoor temperature from the location-bound weather entity is used.",
-          "irradiance_sensor": "Optional. A solar irradiance sensor in W/m² (device class 'irradiance', e.g. from a weather station or Solcast). ~1000 W/m² is treated as full sun. If omitted, a solar-gain estimate is derived automatically from the weather entity's cloud cover and UV index, so you do not need a sensor here."
+          "irradiance_sensor": "Optional. A solar irradiance sensor in W/m² (device class 'irradiance', e.g. from a weather station or Solcast). ~1000 W/m² is treated as full sun. If omitted, a solar-gain estimate is derived automatically from the weather entity's cloud cover and UV index, so you do not need a sensor here.",
+          "solar_forecast_entities": "Optional. One or more sensors whose state is the current solar power and whose 'forecast' (or 'detailedForecast') attribute is a list of timestamped points (e.g. PVnode, Solcast, forecast.solar). Several roofs are summed. Takes precedence over the irradiance sensor and the weather proxy, for learning and for the forecast.",
+          "solar_scale_w": "Sum of the solar forecast values that counts as 1.0 (full sun) in the model. Default 1000 (W). Use 1 for sensors in kW. Changing it clears this zone's learned model.",
+          "heat_input_entity": "Optional. A sensor, or the climate entity itself, reporting the real heating duty (e.g. Versatile Thermostat power percent). Replaces the setpoint-minus-temperature proxy for learning. Changing it clears this zone's learned model.",
+          "heat_input_attribute": "Optional. Attribute holding the duty (e.g. power_percent). Values 0..1 or 0..100 are both accepted. Leave empty to use the entity state (or power_percent/on_percent for climate entities).",
+          "setpoint_lookahead_minutes": "For zones with a measured heat input the thermostat runs its own control loop, so the recommended setpoint is the planned room temperature this many minutes ahead. Default 60."
         }
       },
       "remove_zone": {

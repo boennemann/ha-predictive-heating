@@ -42,6 +42,12 @@ class ModelStore:
     def clear_zone(self, zone_id: str) -> None:
         self._data["zones"].pop(zone_id, None)
 
+    def get_signature(self, zone_id: str) -> str | None:
+        return self._data["zones"].get(zone_id, {}).get("signature")
+
+    def set_signature(self, zone_id: str, signature: str) -> None:
+        self._data["zones"].setdefault(zone_id, {})["signature"] = signature
+
     # ------------------------------------------------------------------ meta
     def _meta(self) -> dict:
         return self._data.setdefault("meta", {})

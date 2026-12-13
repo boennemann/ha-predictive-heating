@@ -34,8 +34,28 @@ CONF_COMFORT_MAX = "comfort_max"
 CONF_COMFORT_TARGET = "comfort_target"
 CONF_ZONE_MODE = "zone_mode"
 CONF_ZONE_ENABLED = "enabled"
+# Per-zone "rich inputs" (all optional).
+CONF_SOLAR_FORECAST_ENTITIES = "solar_forecast_entities"
+CONF_SOLAR_SCALE_W = "solar_scale_w"
+CONF_HEAT_INPUT_ENTITY = "heat_input_entity"
+CONF_HEAT_INPUT_ATTRIBUTE = "heat_input_attribute"
+CONF_SETPOINT_LOOKAHEAD_MINUTES = "setpoint_lookahead_minutes"
 # Optional global inputs (house-level, not per zone).
 CONF_VENTILATION_SENSOR = "ventilation_sensor"
+CONF_FLOW_TEMP_SENSOR = "flow_temp_sensor"
+CONF_FLOW_TEMP_REFERENCE_DELTA = "flow_temp_reference_delta"
+
+DEFAULT_SOLAR_SCALE_W = 1000.0
+DEFAULT_SETPOINT_LOOKAHEAD_MINUTES = 60
+DEFAULT_FLOW_TEMP_REFERENCE_DELTA = 10.0
+# Upper bound of the heat input for zones with a measured duty (0..1).
+DUTY_U_MAX = 1.0
+# Heating-curve fit (flow temperature vs outdoor temperature).
+FLOW_CURVE_MIN_POINTS = 24
+FLOW_CURVE_MIN_DUTY = 0.2
+# Plausible flow temperature band (deg C).
+FLOW_TEMP_MIN = 0.0
+FLOW_TEMP_MAX = 95.0
 
 # Modes (global optimization profile)
 MODE_COMFORT = "comfort"

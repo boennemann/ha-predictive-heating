@@ -21,12 +21,19 @@ from .const import (
     CONF_COMFORT_MAX,
     CONF_COMFORT_MIN,
     CONF_COMFORT_TARGET,
+    CONF_FLOW_TEMP_REFERENCE_DELTA,
+    CONF_FLOW_TEMP_SENSOR,
+    CONF_HEAT_INPUT_ATTRIBUTE,
+    CONF_HEAT_INPUT_ENTITY,
     CONF_HORIZON_HOURS,
     CONF_IRRADIANCE_SENSOR,
     CONF_MODE,
     CONF_OUTDOOR_SENSOR,
     CONF_PRICE_ENTITY,
     CONF_PRICE_OPTIMIZE,
+    CONF_SETPOINT_LOOKAHEAD_MINUTES,
+    CONF_SOLAR_FORECAST_ENTITIES,
+    CONF_SOLAR_SCALE_W,
     CONF_STEP_MINUTES,
     CONF_TEMP_SENSOR,
     CONF_UPDATE_INTERVAL,
@@ -40,9 +47,12 @@ from .const import (
     DEFAULT_COMFORT_MIN,
     DEFAULT_COMFORT_TARGET,
     DEFAULT_CO2_OPTIMIZE,
+    DEFAULT_FLOW_TEMP_REFERENCE_DELTA,
     DEFAULT_HORIZON_HOURS,
     DEFAULT_MODE,
     DEFAULT_PRICE_OPTIMIZE,
+    DEFAULT_SETPOINT_LOOKAHEAD_MINUTES,
+    DEFAULT_SOLAR_SCALE_W,
     DEFAULT_STEP_MINUTES,
     DEFAULT_UPDATE_INTERVAL,
     DOMAIN,
@@ -97,6 +107,21 @@ def _global_schema(defaults: dict[str, Any]) -> vol.Schema:
                 CONF_VENTILATION_SENSOR, defaults.get(CONF_VENTILATION_SENSOR)
             ): selector.EntitySelector(
                 selector.EntitySelectorConfig(domain="sensor")
+            ),
+            _opt(
+                CONF_FLOW_TEMP_SENSOR, defaults.get(CONF_FLOW_TEMP_SENSOR)
+            ): selector.EntitySelector(
+                selector.EntitySelectorConfig(domain="sensor")
+            ),
+            vol.Optional(
+                CONF_FLOW_TEMP_REFERENCE_DELTA,
+                default=defaults.get(
+                    CONF_FLOW_TEMP_REFERENCE_DELTA, DEFAULT_FLOW_TEMP_REFERENCE_DELTA
+                ),
+            ): selector.NumberSelector(
+                selector.NumberSelectorConfig(
+                    min=1, max=40, step=0.5, unit_of_measurement="K"
+                )
             ),
             vol.Optional(
                 CONF_PRICE_OPTIMIZE,
@@ -156,6 +181,39 @@ def _zone_schema(defaults: dict[str, Any]) -> vol.Schema:
                 CONF_IRRADIANCE_SENSOR, defaults.get(CONF_IRRADIANCE_SENSOR)
             ): selector.EntitySelector(
                 selector.EntitySelectorConfig(domain="sensor")
+            ),
+            _opt(
+                CONF_SOLAR_FORECAST_ENTITIES,
+                defaults.get(CONF_SOLAR_FORECAST_ENTITIES) or None,
+            ): selector.EntitySelector(
+                selector.EntitySelectorConfig(domain="sensor", multiple=True)
+            ),
+            vol.Optional(
+                CONF_SOLAR_SCALE_W,
+                default=defaults.get(CONF_SOLAR_SCALE_W, DEFAULT_SOLAR_SCALE_W),
+            ): selector.NumberSelector(
+                selector.NumberSelectorConfig(
+                    min=0.001, max=1000000, step="any", mode=selector.NumberSelectorMode.BOX
+                )
+            ),
+            _opt(
+                CONF_HEAT_INPUT_ENTITY, defaults.get(CONF_HEAT_INPUT_ENTITY)
+            ): selector.EntitySelector(
+                selector.EntitySelectorConfig(domain=["sensor", "climate"])
+            ),
+            vol.Optional(
+                CONF_HEAT_INPUT_ATTRIBUTE,
+                default=defaults.get(CONF_HEAT_INPUT_ATTRIBUTE, ""),
+            ): selector.TextSelector(),
+            vol.Optional(
+                CONF_SETPOINT_LOOKAHEAD_MINUTES,
+                default=defaults.get(
+                    CONF_SETPOINT_LOOKAHEAD_MINUTES, DEFAULT_SETPOINT_LOOKAHEAD_MINUTES
+                ),
+            ): selector.NumberSelector(
+                selector.NumberSelectorConfig(
+                    min=15, max=360, step=15, unit_of_measurement="min"
+                )
             ),
             vol.Optional(
                 CONF_COMFORT_MIN,
