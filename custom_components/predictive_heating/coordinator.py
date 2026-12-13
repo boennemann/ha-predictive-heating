@@ -595,8 +595,11 @@ class PredictiveHeatingCoordinator(DataUpdateCoordinator):
             minutes=STALE_OBS_FACTOR
             * self._global(CONF_UPDATE_INTERVAL, DEFAULT_UPDATE_INTERVAL)
         )
-        # Buffer rows span one model step: a start older than 1.5 steps is stale.
-        buffer_max_gap = timedelta(minutes=STALE_OBS_FACTOR * step_min)
+        # Buffer rows span one model step, but cycles only come every update
+        # interval: the first cycle past 0.9 steps can be up to one interval
+        # late, so a start older than 1.5 steps + one interval is stale.
+        update_min = self._global(CONF_UPDATE_INTERVAL, DEFAULT_UPDATE_INTERVAL)
+        buffer_max_gap = timedelta(minutes=STALE_OBS_FACTOR * step_min + update_min)
         prev_obs = core.last_obs
         if (
             prev_obs is not None
