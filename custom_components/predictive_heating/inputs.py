@@ -405,6 +405,7 @@ def lookahead_setpoint(
     heating: bool = True,
     comfort_target: float | None = None,
     quantum: float | None = None,
+    saturated: bool = False,
 ) -> float:
     """Setpoint for a zone whose own PI loop tracks a reference.
 
@@ -420,14 +421,18 @@ def lookahead_setpoint(
     pushed to heat by rounding. If the plan reaches ``comfort_target``
     anywhere within the horizon, ``comfort_target`` is the floor while
     heating (the loop must be driven all the way, not just to the next
-    quantised plan point). The result is limited to the comfort band;
+    quantised plan point). ``saturated`` (the plan runs at its input limit
+    right now) floors the setpoint at ``comfort_target`` as well: a plan that
+    cannot get there within its horizon must not park the room below target.
+    The value is quantised first and then limited to the comfort band with a
+    grid-aware clamp (never leaves the band, stays on the thermostat grid);
     coasting returns ``comfort_min``. ``fallback`` is used for an empty plan.
     """
     if coasting:
-        return comfort_min
+        return grid_clamp(comfort_min, comfort_min, comfort_max, quantum)
     n = len(plan_temperature)
     if n == 0:
-        return max(comfort_min, min(comfort_max, fallback))
+        return grid_clamp(fallback, comfort_min, comfort_max, quantum)
     window = max(1, min(n, int(round(lookahead_minutes / step_minutes))))
     points = [float(v) for v in plan_temperature[:window]]
     value = max(points)
@@ -440,18 +445,37 @@ def lookahead_setpoint(
     if heating:
         if comfort_target is not None:
             floor_n = max(window, int(round(FLOOR_MIN_HORIZON_MIN / step_minutes)))
-            if max(plan_temperature[:floor_n]) >= comfort_target - 0.25:
+            if saturated or max(plan_temperature[:floor_n]) >= comfort_target - 0.25:
                 value = max(value, comfort_target)
         value = _round_to(value, quantum, up=True)
     else:
         value = _round_to(value, quantum, up=False)
-    return max(comfort_min, min(comfort_max, value))
+    return grid_clamp(value, comfort_min, comfort_max, quantum)
+
+
+def grid_clamp(
+    value: float, lo: float, hi: float, quantum: float | None
+) -> float:
+    """Clamp ``value`` to [lo, hi] on the thermostat grid.
+
+    With a ``quantum`` the limits move inwards to the nearest grid values (the
+    largest grid value <= hi, the smallest >= lo), so a band like 19.2..22.8
+    yields 19.5..22.5 and the written value stays quantised and in the band.
+    A band narrower than one grid step falls back to the plain clamp.
+    """
+    if quantum and quantum > 0:
+        hi_g = round(math.floor(hi / quantum + 1e-6) * quantum, 6)
+        lo_g = round(math.ceil(lo / quantum - 1e-6) * quantum, 6)
+        if lo_g <= hi_g:
+            lo, hi = lo_g, hi_g
+    return max(lo, min(hi, value))
 
 
 ROUND_TOLERANCE_K = 0.1
 HEATING_ON_FRACTION = 0.15
 HEATING_OFF_FRACTION = 0.05
 FLOOR_MIN_HORIZON_MIN = 180.0  # comfort-target floor looks at least this far ahead
+SATURATED_FRACTION = 0.9  # u0 >= this share of u_max counts as saturated heating
 
 
 def _round_to(value: float, quantum: float | None, up: bool) -> float:
@@ -504,6 +528,7 @@ class SetpointHysteresis:
     heating: bool | None = None
     pending: float | None = None
     band: tuple[float, float] | None = None
+    target: float | None = None
 
     def update(
         self,
@@ -512,6 +537,7 @@ class SetpointHysteresis:
         step: float,
         comfort_min: float | None = None,
         comfort_max: float | None = None,
+        comfort_target: float | None = None,
     ) -> float:
         step = step if step and step > 0 else 0.1
         eps = 1e-6
@@ -519,12 +545,13 @@ class SetpointHysteresis:
             None if comfort_min is None or comfort_max is None
             else (float(comfort_min), float(comfort_max))
         )
-        if band != self.band:
+        if band != self.band or comfort_target != self.target:
             self.value, self.heating, self.pending = None, None, None
             self.band = band
+            self.target = comfort_target
         out = self._update(candidate, heating, step, eps)
         if band is not None:
-            out = max(band[0], min(band[1], out))
+            out = grid_clamp(out, band[0], band[1], step)
         return out
 
     def _update(self, candidate: float, heating: bool, step: float, eps: float) -> float:

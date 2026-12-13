@@ -851,6 +851,7 @@ class PredictiveHeatingCoordinator(DataUpdateCoordinator):
                 heating=heating_plan,
                 comfort_target=comfort_target,
                 quantum=core.runtime.effective_step or core.runtime.step or None,
+                saturated=float(plan.u0) >= inputs.SATURATED_FRACTION * u_max0,
             )
             # Hold against one-cycle plan jitter (see SetpointHysteresis).
             recommended = core.sp_hysteresis.update(
@@ -859,6 +860,7 @@ class PredictiveHeatingCoordinator(DataUpdateCoordinator):
                 core.runtime.effective_step or core.runtime.step or 0.1,
                 comfort_min,
                 comfort_max,
+                comfort_target,
             )
         else:
             recommended = recommended_setpoint(
