@@ -159,6 +159,49 @@ def test_read_duty_sensor_attribute_and_climate():
     assert inputs.read_duty(_state("x", {"duty": 80}), "duty") == pytest.approx(0.8)
 
 
+@pytest.mark.parametrize("power_percent", [0.0, 0.5, 1.0, 2.0, 40.0, 100.0])
+def test_power_percent_attribute_is_always_percent(power_percent):
+    """VT's power_percent is 0..100: 1.0 means 1 %, never 100 %."""
+    climate = _state(
+        "heat", {"power_percent": power_percent}, entity_id="climate.vt"
+    )
+    assert inputs.read_duty(climate, "power_percent") == pytest.approx(power_percent / 100)
+    assert inputs.read_duty(climate) == pytest.approx(power_percent / 100)
+
+
+@pytest.mark.parametrize("on_percent", [0.0, 0.01, 0.5, 1.0])
+def test_on_percent_attribute_is_always_a_ratio(on_percent):
+    climate = _state("heat", {"on_percent": on_percent}, entity_id="climate.vt")
+    assert inputs.read_duty(climate, "on_percent") == pytest.approx(on_percent)
+    assert inputs.read_duty(climate) == pytest.approx(on_percent)
+
+
+def test_climate_prefers_on_percent_over_power_percent():
+    climate = _state(
+        "heat", {"power_percent": 30.0, "on_percent": 0.6}, entity_id="climate.vt"
+    )
+    assert inputs.read_duty(climate) == pytest.approx(0.6)
+
+
+def test_duty_counts_only_while_heating():
+    vt = lambda mode, **a: _state(  # noqa: E731
+        mode, {"power_percent": 50.0, **a}, entity_id="climate.vt"
+    )
+    assert inputs.read_heat_duty(vt("heat"), "power_percent") == pytest.approx(0.5)
+    assert inputs.read_heat_duty(vt("cool"), "power_percent") == 0.0
+    assert inputs.read_heat_duty(vt("off"), "power_percent") == 0.0
+    assert inputs.read_heat_duty(vt("heat", hvac_action="cooling"), "power_percent") == 0.0
+    assert inputs.read_heat_duty(vt("heat", hvac_action="idle"), "power_percent") == pytest.approx(0.5)
+    assert inputs.read_heat_duty(vt("unavailable"), "power_percent") is None
+    # A sensor takes the operating mode from the zone's climate entity.
+    sensor = _state("40", {"unit_of_measurement": "%"})
+    assert inputs.read_heat_duty(sensor, None, vt("heat")) == pytest.approx(0.4)
+    assert inputs.read_heat_duty(sensor, None, vt("cool")) == 0.0
+    assert inputs.read_heat_duty(sensor, None, vt("unknown")) is None
+    assert inputs.read_heat_duty(sensor, None, None) == pytest.approx(0.4)
+    assert inputs.read_heat_duty(_state("unavailable"), None, vt("heat")) is None
+
+
 def test_effective_u():
     assert inputs.effective_u(0.5, None, 21.0, 10.0) == 0.5
     assert inputs.effective_u(1.0, 31.0, 21.0, 10.0) == pytest.approx(1.0)

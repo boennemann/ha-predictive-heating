@@ -122,9 +122,15 @@ solar entities are configured but unreadable, that cycle's learning sample is sk
 
 ### Measured heat input (per zone)
 `heat_input_entity` (sensor, or the climate entity itself) + optional
-`heat_input_attribute` (e.g. `power_percent`). Values are normalised to a duty 0..1:
-`%` unit or values above 1 are percent. Climate entities default to `power_percent`,
-then `on_percent`. The duty replaces the `setpoint - indoor` proxy for learning,
+`heat_input_attribute` (e.g. `power_percent`). Values are normalised to a duty 0..1 with a
+fixed scale per attribute: `power_percent` is 0..100, `on_percent` is 0..1 (so
+`power_percent: 1.0` is 1 %, not 100 %). A sensor with unit `%` is percent; other
+attributes/unit-less sensors are guessed (values above 1 are percent). Climate entities
+without an attribute use `on_percent`, then `power_percent`. The duty only counts while
+the zone is heating (`hvac_mode` heat/auto/heat_cool and `hvac_action` not cooling; a
+sensor takes the mode from the zone's climate entity), otherwise it is 0, so Versatile
+Thermostat in `ac_mode` does not teach the model cooling as heating. The duty replaces
+the `setpoint - indoor` proxy for learning,
 disturbance residuals and `train_now`; the MPC bound becomes `u_max = 1`.
 
 For such zones the thermostat (e.g. Versatile Thermostat with SmartPI) runs its own
@@ -154,7 +160,7 @@ The *Recommended setpoint* sensor shows `u_source` (`proxy|measured|measured+flo
 `sol_forecast` values and `price_coverage_hours`.
 
 Example (Versatile Thermostat + PVnode + heat pump): heat input
-`climate.wohnbereich_thermostat` / `power_percent`, solar forecast entities the SE and NW
+`sensor.wohnbereich_thermostat_power_percent` (unit %), solar forecast entities the SE and NW
 roof `..._leistungsprognose_aktuell` sensors, outdoor sensor the heat pump's own outdoor
 temperature, flow sensor the mixing-circuit flow, price `sensor.evcc_forecast_planner`.
 

@@ -79,7 +79,7 @@
           "solar_forecast_entities": "Optional. One or more sensors whose state is the current solar power and whose 'forecast' (or 'detailedForecast') attribute is a list of timestamped points (e.g. PVnode, Solcast, forecast.solar). Several roofs are summed. Takes precedence over the irradiance sensor and the weather proxy, for learning and for the forecast.",
           "solar_scale_w": "Sum of the solar forecast values that counts as 1.0 (full sun) in the model. Default 1000 (W). Use 1 for sensors in kW. Changing it clears this zone's learned model.",
           "heat_input_entity": "Optional. A sensor, or the climate entity itself, reporting the real heating duty (e.g. Versatile Thermostat power percent). Replaces the setpoint-minus-temperature proxy for learning. Changing it clears this zone's learned model.",
-          "heat_input_attribute": "Optional. Attribute holding the duty (e.g. power_percent). Values 0..1 or 0..100 are both accepted. Leave empty to use the entity state (or power_percent/on_percent for climate entities).",
+          "heat_input_attribute": "Optional. Attribute holding the duty (e.g. power_percent). power_percent is read as 0..100 and on_percent as 0..1. Leave empty to use the entity state (a sensor in %), or on_percent/power_percent for climate entities. Only counts while the zone is heating.",
           "setpoint_lookahead_minutes": "For zones with a measured heat input the thermostat runs its own control loop, so the recommended setpoint is the planned room temperature this many minutes ahead. Default 60."
         }
       },

@@ -529,8 +529,10 @@ class PredictiveHeatingCoordinator(DataUpdateCoordinator):
         u_now: float | None = None
         if indoor is not None:
             if zi.measured:
-                duty = inputs.read_duty(
-                    self.hass.states.get(zi.heat_entity), zi.heat_attribute
+                duty = inputs.read_heat_duty(
+                    self.hass.states.get(zi.heat_entity),
+                    zi.heat_attribute,
+                    self.hass.states.get(climate_entity),
                 )
                 if duty is not None and (flow_now is not None or not zi.flow_on):
                     u_now = inputs.effective_u(

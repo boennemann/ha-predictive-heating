@@ -451,3 +451,81 @@ async def test_price_coverage_hours_is_published(
     assert cov is not None and 1.5 <= cov <= 2.0
     rec = [s for s in hass.states.async_all("sensor") if "recommended" in s.entity_id]
     assert rec[0].attributes["price_coverage_hours"] == cov
+
+
+# ------------------------------------------------- bootstrap: stamps and mode
+def _mk_state(entity, state, attrs, changed, updated=None):
+    return State(
+        entity, state, attrs, last_changed=changed, last_updated=updated or changed
+    )
+
+
+async def _bootstrap(hass, coordinator, raw, days=2):
+    class _Instance:
+        async def async_add_executor_job(self, fn, *args):
+            return raw
+
+    with patch(
+        "homeassistant.components.recorder.get_instance", return_value=_Instance()
+    ):
+        await services._bootstrap_zone(
+            hass, coordinator, coordinator._zone_configs()[0], days
+        )
+    return coordinator._zones["vt"]
+
+
+async def test_bootstrap_stamps_attribute_pairs_with_last_updated(
+    recorder_mock, enable_custom_integrations, hass: HomeAssistant
+):
+    """Attribute-only updates keep ``last_changed``; the series must follow ``last_updated``."""
+    _set_states(hass)
+    coordinator = await _setup(hass, _entry(_zone()))
+    start = dt_util.utcnow() - timedelta(days=2)
+    raw = {
+        "climate.vt": [
+            _mk_state(
+                "climate.vt",
+                "heat",
+                {
+                    "current_temperature": 19.0 + 2.0 * (h / 47.0),
+                    "temperature": 21.0,
+                },
+                changed=start,  # the state string never changed
+                updated=start + timedelta(hours=h),
+            )
+            for h in range(48)
+        ]
+    }
+    core = await _bootstrap(hass, coordinator, raw)
+    indoor = [row[0] for row in core.buffer]
+    assert core.buffer
+    assert max(indoor) - min(indoor) > 1.5  # the ramp survives resampling
+
+
+async def test_bootstrap_zeroes_duty_when_the_zone_is_not_heating(
+    recorder_mock, enable_custom_integrations, hass: HomeAssistant
+):
+    _set_states(hass)
+    zone = _zone(**{CONF_HEAT_INPUT_ENTITY: "sensor.vt_power"})
+    coordinator = await _setup(hass, _entry(zone))
+    start = dt_util.utcnow() - timedelta(days=2)
+    raw = {
+        "climate.vt": [
+            _mk_state(
+                "climate.vt",
+                "heat" if h < 24 else "cool",
+                {"current_temperature": 20.0 + 0.3 * np.sin(h / 3.0), "temperature": 21.0},
+                start + timedelta(hours=h),
+            )
+            for h in range(48)
+        ],
+        "sensor.vt_power": [
+            _mk_state("sensor.vt_power", "50", {"unit_of_measurement": "%"}, start + timedelta(hours=h))
+            for h in range(48)
+        ],
+    }
+    core = await _bootstrap(hass, coordinator, raw)
+    assert core.buffer
+    first, last = core.buffer[2], core.buffer[-3]
+    assert first[3] == 0.5  # heating: 50 %
+    assert last[3] == 0.0  # cooling mode: the duty is not heat input

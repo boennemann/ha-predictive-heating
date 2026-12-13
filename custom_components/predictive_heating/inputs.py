@@ -21,7 +21,9 @@ SERIES_ATTRIBUTES = ("forecast", "detailedForecast")
 # Keys that identify the time of one point, in order of preference.
 TIME_KEYS = ("datetime", "period_start", "start", "time")
 # Attributes a climate entity (e.g. Versatile Thermostat) may expose its duty in.
-CLIMATE_DUTY_ATTRIBUTES = ("power_percent", "on_percent")
+CLIMATE_DUTY_ATTRIBUTES = ("on_percent", "power_percent")
+# Divisor that turns each known duty attribute into 0..1.
+DUTY_ATTRIBUTE_DIVISOR = {"power_percent": 100.0, "on_percent": 1.0}
 
 SOL_MIN = 0.0
 SOL_MAX = 2.0
@@ -170,34 +172,89 @@ def solar_now(states: Iterable, scale: float) -> float | None:
 
 
 # ---------------------------------------------------------------- heat input
-def normalise_duty(value, unit: str | None = None) -> float | None:
+def normalise_duty(
+    value, unit: str | None = None, divisor: float | None = None
+) -> float | None:
     """Normalise a heating duty to 0..1.
 
-    A ``%`` unit always means percent. Without a unit, values above 1.0 are
-    taken as percent (0..100) and values up to 1.0 as a ratio. Ambiguity only
-    remains for unit-less percent values in (0, 1], e.g. 0.5 %.
+    With a known ``divisor`` (100 for a 0..100 scale, 1 for a 0..1 scale) the
+    value is divided by it, no guessing. Otherwise a ``%`` unit always means
+    percent; without a unit, values above 1.0 are taken as percent (0..100)
+    and values up to 1.0 as a ratio (ambiguous only for unit-less percent
+    values in (0, 1], e.g. 0.5 %).
     """
     out = _to_float(value)
     if out is None:
         return None
-    if unit == "%" or out > 1.0:
+    if divisor is not None:
+        out /= divisor
+    elif unit == "%" or out > 1.0:
         out /= 100.0
     return float(min(1.0, max(0.0, out)))
 
 
 def read_duty(state, attribute: str | None = None) -> float | None:
-    """Read the normalised duty from a sensor state or an entity attribute."""
+    """Read the normalised duty from a sensor state or an entity attribute.
+
+    Versatile Thermostat's attributes have a fixed scale each: ``power_percent``
+    is 0..100 and ``on_percent`` is 0..1, so a value of 0.5 means 0.5 % resp.
+    50 %. Other attributes fall back to the unit-less heuristic of
+    :func:`normalise_duty`. A climate entity without an explicit attribute
+    prefers ``on_percent``.
+    """
     if state is None:
         return None
     if attribute:
-        return normalise_duty(state.attributes.get(attribute))
+        return normalise_duty(
+            state.attributes.get(attribute),
+            divisor=DUTY_ATTRIBUTE_DIVISOR.get(attribute),
+        )
     if state.entity_id.startswith("climate."):
         for attr in CLIMATE_DUTY_ATTRIBUTES:
-            duty = normalise_duty(state.attributes.get(attr))
+            duty = normalise_duty(
+                state.attributes.get(attr), divisor=DUTY_ATTRIBUTE_DIVISOR[attr]
+            )
             if duty is not None:
                 return duty
         return None
     return normalise_duty(state.state, state.attributes.get("unit_of_measurement"))
+
+
+def heating_active(climate_state) -> bool | None:
+    """Whether a climate entity is in heating operation (None = unknown).
+
+    A thermostat in ``cool``/``off``/``dry``/``fan_only`` mode (e.g. Versatile
+    Thermostat with ``ac_mode``) may still report a duty, but it is not heat
+    input. ``auto``/``heat_cool`` count as heating unless ``hvac_action``
+    reports otherwise.
+    """
+    if climate_state is None:
+        return None
+    mode = str(climate_state.state)
+    if mode in ("unavailable", "unknown", "None", ""):
+        return None
+    action = climate_state.attributes.get("hvac_action")
+    if action in ("cooling", "drying", "fan"):
+        return False
+    return mode in ("heat", "auto", "heat_cool")
+
+
+def read_heat_duty(state, attribute: str | None, climate_state=None) -> float | None:
+    """Duty (0..1) counted as heat input; 0 while the zone is not heating.
+
+    The operating mode comes from the heat-input entity itself when it is a
+    climate entity, else from the zone's climate entity (``climate_state``).
+    """
+    duty = read_duty(state, attribute)
+    if duty is None:
+        return None
+    mode_state = state if state.entity_id.startswith("climate.") else climate_state
+    if mode_state is None:
+        return duty
+    active = heating_active(mode_state)
+    if active is None:
+        return None
+    return duty if active else 0.0
 
 
 def effective_u(duty: float, flow: float | None, indoor: float, ref_delta: float) -> float:

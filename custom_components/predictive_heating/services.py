@@ -69,6 +69,15 @@ def _plausible(value: float) -> bool:
     return PLAUSIBLE_TEMP_MIN <= value <= PLAUSIBLE_TEMP_MAX
 
 
+def _stamp(state):
+    """Time of an attribute-bearing history state (``last_updated``).
+
+    ``last_changed`` only moves when the state string changes, so it is stale
+    for series that live in attributes (current_temperature, power_percent).
+    """
+    return getattr(state, "last_updated", None) or state.last_changed
+
+
 def _resample(pairs, grid):
     """Zero-order-hold a list of (time, value) pairs onto grid times."""
     out = []
@@ -127,9 +136,15 @@ async def _bootstrap_zone(hass: HomeAssistant, coordinator, cfg: dict, days: int
         True,
     )
 
+    # History pairs read from *attributes* are stamped with ``last_updated``:
+    # ``last_changed`` only moves when the state string changes (e.g. "heat"),
+    # so an attribute-only update (a new current_temperature) would keep an old
+    # timestamp and smear the resampled series.
     indoor_pairs, setpoint_pairs, outdoor_pairs, vent_pairs = [], [], [], []
+    mode_pairs = []
     for state in raw.get(climate_entity, []):
-        ts = state.last_changed
+        ts = _stamp(state)
+        mode_pairs.append((ts, inputs.heating_active(state)))
         try:
             if temp_sensor is None:
                 cur = state.attributes.get("current_temperature")
@@ -161,7 +176,7 @@ async def _bootstrap_zone(hass: HomeAssistant, coordinator, cfg: dict, days: int
                 continue
             try:
                 if _plausible(float(temp)):
-                    outdoor_pairs.append((state.last_changed, float(temp)))
+                    outdoor_pairs.append((_stamp(state), float(temp)))
             except (TypeError, ValueError):
                 continue
     if vent_sensor:
@@ -176,9 +191,20 @@ async def _bootstrap_zone(hass: HomeAssistant, coordinator, cfg: dict, days: int
     duty_pairs, flow_pairs = [], []
     if zi.measured:
         for state in raw.get(zi.heat_entity, []):
-            duty = inputs.read_duty(state, zi.heat_attribute)
+            # Gated by the operating mode for a climate entity; a sensor's
+            # mode comes from the zone's climate history (applied below).
+            duty = (
+                inputs.read_heat_duty(state, zi.heat_attribute, state)
+                if state.entity_id.startswith("climate.")
+                else inputs.read_duty(state, zi.heat_attribute)
+            )
             if duty is not None:
-                duty_pairs.append((state.last_changed, duty))
+                stamp = (
+                    _stamp(state)
+                    if (zi.heat_attribute or state.entity_id.startswith("climate."))
+                    else state.last_changed
+                )
+                duty_pairs.append((stamp, duty))
     if zi.flow_on:
         for state in raw.get(zi.flow_sensor, []):
             try:
@@ -224,6 +250,12 @@ async def _bootstrap_zone(hass: HomeAssistant, coordinator, cfg: dict, days: int
     duty = _resample(duty_pairs, grid) if duty_pairs else [None] * n
     flow = _resample(flow_pairs, grid) if flow_pairs else [None] * n
     solar_series = [_resample(pairs, grid) for pairs in solar_pairs]
+    # A sensor-type heat input takes the operating mode from the climate history.
+    mode = (
+        _resample(mode_pairs, grid)
+        if zi.measured and not zi.heat_entity.startswith("climate.")
+        else None
+    )
 
     samples = []
     for k in range(n - 1):
@@ -232,8 +264,14 @@ async def _bootstrap_zone(hass: HomeAssistant, coordinator, cfg: dict, days: int
         if zi.measured:
             if duty[k] is None or (zi.flow_on and flow[k] is None):
                 continue
+            duty_k = duty[k]
+            if mode is not None:
+                if mode[k] is None:
+                    continue
+                if not mode[k]:
+                    duty_k = 0.0
             u = inputs.effective_u(
-                duty[k],
+                duty_k,
                 flow[k] if zi.flow_on else None,
                 indoor[k],
                 zi.flow_ref_delta,
