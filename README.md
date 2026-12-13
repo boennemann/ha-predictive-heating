@@ -96,6 +96,68 @@ across Home Assistant restarts.
 - `predictive_heating.reset_model` — discard a learned model.
 - `predictive_heating.set_comfort_profile` — adjust a zone's comfort band at runtime.
 
+## Rich inputs (optional)
+
+Everything below is opt-in. With none of it configured the integration behaves exactly
+as before. All options are in the options flow (zone fields on *Add zone*, flow
+temperature under *Global settings*).
+
+**Changing any of these inputs changes the meaning of the learned model's columns, so a
+zone's learned model and buffer are cleared (logged at INFO) when its input signature
+changes. Run `predictive_heating.train_now` afterwards to re-bootstrap from history.**
+
+### Solar forecast entities (per zone)
+`solar_forecast_entities` + `solar_scale_w`. Sensors whose state is the current solar
+power and whose `forecast` (or `detailedForecast`) attribute is a list of timestamped
+points, e.g. PVnode (`{"datetime", "watts"}`), Solcast (`{"period_start", "pv_estimate"}`),
+forecast.solar. Time key: `datetime|period_start|start|time`; value: first numeric
+non-time key. Several roofs are summed; `sol = sum / solar_scale_w`, clipped to 0..2
+(use `1` as scale for kW sensors). Past points are used as interpolation anchors.
+Beyond the end of a series the forecast is 0 (night). If none of the entities has a
+parsable series the weather proxy is used for the forecast.
+Precedence: solar entities > irradiance sensor > weather proxy, for the current
+observation, learning and `train_now` (recorder history of the entities). An irradiance
+sensor has no forecast, so the weather proxy remains the forecast in that case. If
+solar entities are configured but unreadable, that cycle's learning sample is skipped.
+
+### Measured heat input (per zone)
+`heat_input_entity` (sensor, or the climate entity itself) + optional
+`heat_input_attribute` (e.g. `power_percent`). Values are normalised to a duty 0..1:
+`%` unit or values above 1 are percent. Climate entities default to `power_percent`,
+then `on_percent`. The duty replaces the `setpoint - indoor` proxy for learning,
+disturbance residuals and `train_now`; the MPC bound becomes `u_max = 1`.
+
+For such zones the thermostat (e.g. Versatile Thermostat with SmartPI) runs its own
+control loop, so the recommended setpoint is the planned room temperature
+`setpoint_lookahead_minutes` ahead (default 60), clamped to the comfort band; coasting
+still returns the comfort minimum. The "estimated heat-demand reduction" sensor is not
+computed for these zones (a duty is not a temperature offset).
+
+### Flow temperature (global; affects zones with measured heat input)
+`flow_temp_sensor` + `flow_temp_reference_delta` (K, default 10). The effective input is
+`duty * max(0, T_flow - T_indoor) / ref`. A heating curve `T_flow = a + b * T_out` is fitted
+from buffered samples with duty > 0.2 (needs >= 24 points and `b < 0`, otherwise the
+current flow temperature is used as a constant) and bounds the MPC per step:
+`u_max_k = max(0, T_flow_k - comfort_target) / ref`. The fitted `flow_curve_a/b/n` are
+attributes of the *Model fit RMSE* sensor.
+
+### Price forecast shapes
+Price entities may expose lists under `raw_today`/`raw_tomorrow`/`forecast` (time key
+`start|hour|time|datetime`) or the compact evcc shape
+`rates: {start_utc, deltas_in_minutes[], values[]}`. Beyond the last point the last value
+is held; `price_coverage_hours` (recommended-setpoint sensor attribute) tells how far
+real prices reach.
+
+### Diagnostics
+The *Recommended setpoint* sensor shows `u_source` (`proxy|measured|measured+flow`),
+`solar_source` (`weather|irradiance|entities`), `sol_now`, `u_now`, the first 8
+`sol_forecast` values and `price_coverage_hours`.
+
+Example (Versatile Thermostat + PVnode + heat pump): heat input
+`climate.wohnbereich_thermostat` / `power_percent`, solar forecast entities the SE and NW
+roof `..._leistungsprognose_aktuell` sensors, outdoor sensor the heat pump's own outdoor
+temperature, flow sensor the mixing-circuit flow, price `sensor.evcc_forecast_planner`.
+
 ## Installation (HACS)
 
 1. HACS → Integrations → ⋮ → **Custom repositories** → add this repo URL, category
