@@ -50,6 +50,15 @@ DEFAULT_SETPOINT_LOOKAHEAD_MINUTES = 60
 DEFAULT_FLOW_TEMP_REFERENCE_DELTA = 10.0
 # Upper bound of the heat input for zones with a measured duty (0..1).
 DUTY_U_MAX = 1.0
+# The legacy proxy u = setpoint - indoor spans roughly 0..6 K, a duty 0..1. The
+# duty-zone excitation threshold and energy weight are scaled by this ratio so
+# they stay comparable to the legacy values.
+LEGACY_U_MAX = 6.0
+DUTY_SCALE = LEGACY_U_MAX / DUTY_U_MAX
+# kh prior for duty zones: room warming per hour at 100 % duty (K/h). An
+# assumption (typical underfloor heating, well-insulated room); converted to
+# per-step units with the step length. The batch fit corrects it from data.
+DUTY_KH_PRIOR_K_PER_H = 0.5
 # Heating-curve fit (flow temperature vs outdoor temperature).
 FLOW_CURVE_MIN_POINTS = 24
 FLOW_CURVE_MIN_DUTY = 0.2

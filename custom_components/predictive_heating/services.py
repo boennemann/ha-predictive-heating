@@ -306,7 +306,7 @@ async def _bootstrap_zone(hass: HomeAssistant, coordinator, cfg: dict, days: int
         )
         return
 
-    model = batch_fit_auto(samples, step_minutes=step_min)
+    model = batch_fit_auto(samples, step_minutes=step_min, duty_input=zi.measured)
     zone_id = cfg[CONF_ZONE_ID]
     core = coordinator._zones.get(zone_id)
     if core is not None:

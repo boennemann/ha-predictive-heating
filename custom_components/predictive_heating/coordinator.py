@@ -61,6 +61,7 @@ from .const import (
     DISTURBANCE_DROP_SIGMA,
     DISTURBANCE_HOLD,
     DOMAIN,
+    DUTY_SCALE,
     DUTY_U_MAX,
     FIT_RMSE_AUTONOMY_THRESHOLD,
     FLOW_CURVE_MIN_DUTY,
@@ -704,7 +705,7 @@ class PredictiveHeatingCoordinator(DataUpdateCoordinator):
         ):
             first_fit = core.model is None
             core.model = batch_fit_auto(
-                core.buffer, step_minutes=step_min,
+                core.buffer, step_minutes=step_min, duty_input=zi.measured,
             )
             if first_fit:
                 core.hourly_bias = core.model.hourly_bias.copy()
@@ -825,7 +826,9 @@ class PredictiveHeatingCoordinator(DataUpdateCoordinator):
             comfort_min=comfort_min,
             comfort_max=comfort_max,
             w_comfort=w_comfort,
-            w_energy=w_energy,
+            # u is a 0..1 duty for measured zones (u_max 1 instead of ~6): scale
+            # the energy weight so the price term keeps its relative weight.
+            w_energy=w_energy * (DUTY_SCALE if zi.measured else 1.0),
             start_hour=start_hour,
             vent=vent_fc,
             **solve_kwargs,

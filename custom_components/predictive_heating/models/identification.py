@@ -12,6 +12,8 @@ from __future__ import annotations
 import numpy as np
 
 from ..const import (
+    DUTY_KH_PRIOR_K_PER_H,
+    DUTY_SCALE,
     N_HOURS,
     N_PARAMS_3R2C,
     VENT_EXCITATION_STD,
@@ -27,6 +29,8 @@ from .rc_model_3r2c import RCModel3R2C
 # Below this standard deviation of the heating proxy ``u`` (deg C) we consider the
 # data un-excited for heating and refuse to identify ``kh`` (hold it at the prior).
 EXCITATION_U_STD = 0.15
+# Same threshold for duty zones, where u is 0..1 instead of ~0..6 K.
+EXCITATION_U_STD_DUTY = EXCITATION_U_STD / DUTY_SCALE
 
 # Below this standard deviation of the solar proxy (0..1) the data carries no usable
 # solar variation, so ``ks`` is not identifiable. In that case we hold ``ks`` at the
@@ -173,6 +177,7 @@ def batch_fit_auto(
     step_minutes: float = 30.0,
     ridge: float = 1e-2,
     irls_iters: int = 5,
+    duty_input: bool = False,
 ) -> RCModel3R2C:
     """Adaptive 3R2C identification with data-informed priors and column selection.
 
@@ -188,6 +193,12 @@ def batch_fit_auto(
     * **Well-excited** (otherwise): Full fit with excitation guards
       for ks, kh.
 
+    ``duty_input`` marks a measured heat input in 0..1 (instead of the ~0..6 K
+    setpoint proxy): the ``kh`` prior and the excitation threshold are scaled
+    accordingly, and ``kh`` is also fitted in the stable/moderate regimes when
+    the duty varies enough -- a room under a PI-held setpoint barely moves, but
+    the duty still carries the information.
+
     The optional ventilation term is added when the buffer carries it, has
     enough variation, and improves a held-out tail of the window.
 
@@ -196,6 +207,8 @@ def batch_fit_auto(
     from .rc_model_3r2c import DEFAULT_PARAMS_3R2C
 
     prior = DEFAULT_PARAMS_3R2C.copy()
+    if duty_input:
+        prior[2] = DUTY_KH_PRIOR_K_PER_H * step_minutes / 60.0
     n_params = N_PARAMS_3R2C
 
     if len(samples) < n_params + 1:
@@ -220,7 +233,7 @@ def batch_fit_auto(
     adaptive_prior = np.array([
         ka_eff,              # ka: from attenuation
         0.15,                # ks: moderate solar gain
-        0.20,                # kh: heating effectiveness
+        prior[2],            # kh: heating effectiveness (rescaled for duty input)
         kg_eff,              # kg: steady-state offset
         ka_eff * 3.0,        # k_aw: wall coupling proportional to ka
         ka_eff * 0.75,       # k_wa: k_aw / C_ratio
@@ -248,6 +261,8 @@ def batch_fit_auto(
         or analysis["coupling_ratio"] < _EXCITATION_COUPLING_MODERATE
     )
 
+    u_std = float(np.std(u))
+    u_threshold = EXCITATION_U_STD_DUTY if duty_input else EXCITATION_U_STD
     if is_stable:
         fit_cols = [3]
         ridge_actual = ridge * 10.0
@@ -260,10 +275,18 @@ def batch_fit_auto(
         fit_cols = [0, 3, 4]
         if float(np.std(sol)) >= EXCITATION_SOL_STD:
             fit_cols.append(1)
-        if float(np.std(u)) >= EXCITATION_U_STD:
+        if u_std >= u_threshold:
             fit_cols.append(2)
         ridge_actual = ridge
         n_iterations = 3
+    if duty_input and u_std >= u_threshold:
+        # A measured duty carries kh information even when the room is held
+        # nearly constant by the thermostat's own loop. ka is fitted along in
+        # the stable regime: the duty compensates the outdoor coupling, so kh
+        # alone would be confounded with an unfitted ka.
+        fit_cols.append(2)
+        if is_stable:
+            fit_cols.append(0)
     if vent_available:
         fit_cols.append(5)
     fit_cols = sorted(set(fit_cols))

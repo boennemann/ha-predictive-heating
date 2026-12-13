@@ -137,7 +137,12 @@ the zone is heating (`hvac_mode` heat/auto/heat_cool and `hvac_action` not cooli
 sensor takes the mode from the zone's climate entity), otherwise it is 0, so Versatile
 Thermostat in `ac_mode` does not teach the model cooling as heating. The duty replaces
 the `setpoint - indoor` proxy for learning,
-disturbance residuals and `train_now`; the MPC bound becomes `u_max = 1`.
+disturbance residuals and `train_now`; the MPC bound becomes `u_max = 1`. Because the
+duty is 0..1 instead of the ~0..6 K proxy, learning and planning are rescaled for these
+zones: the `kh` prior is 0.5 K/h per full duty (an assumption, converted to per-step
+units; the fit corrects it), the heating-excitation threshold is divided by 6, `kh` is
+also fitted when the room is held steady but the duty varies, and the energy weight of
+the mode is multiplied by 6 so prices keep their usual relative weight.
 
 For such zones the thermostat (e.g. Versatile Thermostat with SmartPI) runs its own
 control loop, so the recommended setpoint is the *maximum* planned room temperature over
