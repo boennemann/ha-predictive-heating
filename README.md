@@ -140,10 +140,15 @@ the `setpoint - indoor` proxy for learning,
 disturbance residuals and `train_now`; the MPC bound becomes `u_max = 1`.
 
 For such zones the thermostat (e.g. Versatile Thermostat with SmartPI) runs its own
-control loop, so the recommended setpoint is the planned room temperature
-`setpoint_lookahead_minutes` ahead (default 60), clamped to the comfort band; coasting
-still returns the comfort minimum. The "estimated heat-demand reduction" sensor is not
-computed for these zones (a duty is not a temperature offset).
+control loop, so the recommended setpoint is the *maximum* planned room temperature over
+the next `setpoint_lookahead_minutes` (default 60), clamped to the comfort band. While the
+plan heats (first planned duty > 10 % of its limit) it is rounded **up** to the thermostat
+step and, if the plan reaches the comfort target within the horizon, never below the
+target; while idle it is rounded **down**. A plan that merely falls from an above-target
+room temperature is not followed up (no ratcheting). A new value must differ by at least
+one step for two consecutive cycles to be written, unless the plan switches between
+heating and idle. Coasting still returns the comfort minimum. The "estimated heat-demand
+reduction" sensor is not computed for these zones (a duty is not a temperature offset).
 
 ### Flow temperature (global; affects zones with measured heat input)
 `flow_temp_sensor` + `flow_temp_reference_delta` (K, default 10). The effective input is

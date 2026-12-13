@@ -190,6 +190,11 @@ class _ZoneCore:
     last_buffer_obs: dict | None = None
     flow_curve: tuple[float, float, int] | None = None
     last_flow: float | None = None
+    last_flow_time: object | None = None
+    flow_unavailable_since: object | None = None
+    sp_hysteresis: inputs.SetpointHysteresis = field(
+        default_factory=inputs.SetpointHysteresis
+    )
 
 
 class PredictiveHeatingCoordinator(DataUpdateCoordinator):
@@ -816,6 +821,9 @@ class PredictiveHeatingCoordinator(DataUpdateCoordinator):
         if zi.measured:
             # The thermostat's own loop tracks a reference: hand it the planned
             # temperature a little ahead instead of adding heat demand to it.
+            u_max_cfg = solve_kwargs.get("u_max", DUTY_U_MAX)
+            u_max0 = float(np.atleast_1d(u_max_cfg)[0])
+            heating_plan = inputs.is_heating_plan(float(plan.u0), u_max0)
             recommended = inputs.lookahead_setpoint(
                 plan.temperature,
                 step_min,
@@ -824,6 +832,15 @@ class PredictiveHeatingCoordinator(DataUpdateCoordinator):
                 comfort_max,
                 core.coasting,
                 fallback=indoor,
+                heating=heating_plan,
+                comfort_target=comfort_target,
+                quantum=core.runtime.effective_step or core.runtime.step or None,
+            )
+            # Hold against one-cycle plan jitter (see SetpointHysteresis).
+            recommended = core.sp_hysteresis.update(
+                recommended,
+                heating_plan,
+                core.runtime.effective_step or core.runtime.step or 0.1,
             )
         else:
             recommended = recommended_setpoint(

@@ -385,22 +385,103 @@ def lookahead_setpoint(
     comfort_max: float,
     coasting: bool,
     fallback: float,
+    *,
+    heating: bool = True,
+    comfort_target: float | None = None,
+    quantum: float | None = None,
 ) -> float:
     """Setpoint for a zone whose own PI loop tracks a reference.
 
-    Writes the MPC's planned temperature ``lookahead_minutes`` ahead
-    (index ``round(lookahead/step) - 1`` of the trajectory, clamped to the
-    horizon), limited to the comfort band. Coasting returns ``comfort_min``.
-    ``fallback`` is used when the plan is empty.
+    The reference is the *maximum* planned temperature over the next
+    ``lookahead_minutes`` (the first ``round(lookahead/step)`` plan points).
+    Taking the maximum instead of a single point keeps a price-driven pre-heat
+    and slow floor heating from being flattened to a value right next to the
+    current room temperature, where a PI controller stalls.
+
+    ``heating`` says whether the plan heats now: then the value is rounded UP
+    to ``quantum`` (the thermostat step) so the reference is never *below*
+    what the plan needs; when idle it is rounded DOWN so an idle zone is not
+    pushed to heat by rounding. If the plan reaches ``comfort_target``
+    anywhere within the horizon, ``comfort_target`` is the floor while
+    heating (the loop must be driven all the way, not just to the next
+    quantised plan point). The result is limited to the comfort band;
+    coasting returns ``comfort_min``. ``fallback`` is used for an empty plan.
     """
     if coasting:
         return comfort_min
     n = len(plan_temperature)
     if n == 0:
         return max(comfort_min, min(comfort_max, fallback))
-    k = int(round(lookahead_minutes / step_minutes)) - 1
-    k = max(0, min(n - 1, k))
-    return max(comfort_min, min(comfort_max, float(plan_temperature[k])))
+    window = max(1, min(n, int(round(lookahead_minutes / step_minutes))))
+    points = [float(v) for v in plan_temperature[:window]]
+    value = max(points)
+    if window > 1 and points.index(value) == 0 and points[-1] < value:
+        # The plan falls from the current room temperature (e.g. above the
+        # target): its first point only echoes the room state. Following it
+        # would ratchet the setpoint at the room temperature, so use the end
+        # of the window instead.
+        value = points[-1]
+    if heating:
+        if comfort_target is not None and max(plan_temperature) >= comfort_target - 0.25:
+            value = max(value, comfort_target)
+        value = _round_to(value, quantum, up=True)
+    else:
+        value = _round_to(value, quantum, up=False)
+    return max(comfort_min, min(comfort_max, value))
+
+
+ROUND_TOLERANCE_K = 0.1
+
+
+def _round_to(value: float, quantum: float | None, up: bool) -> float:
+    """Round to the thermostat grid; up/down with a small tolerance.
+
+    Planned temperatures within ``ROUND_TOLERANCE_K`` above (up) or below
+    (down) a grid point count as on it, so a plan that simply holds 21.05 does
+    not write 21.5 and settle half a step above the target.
+    """
+    if not quantum or quantum <= 0:
+        return value
+    tol = min(ROUND_TOLERANCE_K, quantum / 2) / quantum + 1e-6
+    ratio = value / quantum
+    ratio = math.ceil(ratio - tol) if up else math.floor(ratio + tol)
+    return round(ratio * quantum, 6)
+
+
+def is_heating_plan(u0: float, u_max0: float, threshold: float = 0.1) -> bool:
+    """Whether the first planned input is more than ``threshold`` of its limit."""
+    if u_max0 <= 0:
+        return False
+    return (u0 / u_max0) > threshold
+
+
+@dataclass
+class SetpointHysteresis:
+    """Hold a written setpoint against single-cycle jitter of the plan.
+
+    A new candidate replaces the held value only if it differs by at least one
+    ``step`` for two consecutive cycles (same candidate both times), or the
+    heating/idle state of the plan flipped (then at once).
+    """
+
+    value: float | None = None
+    heating: bool | None = None
+    pending: float | None = None
+
+    def update(self, candidate: float, heating: bool, step: float) -> float:
+        step = step if step and step > 0 else 0.1
+        eps = 1e-6
+        if self.value is None or self.heating is None or heating != self.heating:
+            self.value, self.heating, self.pending = candidate, heating, None
+            return candidate
+        if abs(candidate - self.value) < step - eps:
+            self.pending = None
+            return self.value
+        if self.pending is not None and abs(candidate - self.pending) < step / 2:
+            self.value, self.pending = candidate, None
+            return candidate
+        self.pending = candidate
+        return self.value
 
 
 # ----------------------------------------------------------------- signature
