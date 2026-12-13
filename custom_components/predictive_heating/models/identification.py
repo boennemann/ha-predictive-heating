@@ -12,6 +12,9 @@ from __future__ import annotations
 import numpy as np
 
 from ..const import (
+    DUTY_HOLDOUT_FRACTION,
+    DUTY_HOLDOUT_HORIZON_H,
+    DUTY_KH_MIN_FRACTION,
     DUTY_KH_PRIOR_K_PER_H,
     DUTY_SCALE,
     N_HOURS,
@@ -111,6 +114,51 @@ def _forward_filter_tw(
         ta = samples[i][0]
         tw[i + 1] = tw[i] + k_wa * (ta - tw[i])
     return tw
+
+
+def _rollout_rmse(
+    samples: list[tuple], theta: np.ndarray, step_minutes: float, starts: list[int],
+    horizon: int,
+) -> float:
+    """RMSE of multi-step open-loop rollouts started at ``starts``."""
+    model = RCModel3R2C(params=theta, step_minutes=step_minutes)
+    tw = _forward_filter_tw(samples, k_wa=float(theta[5]))
+    n = len(samples)
+    errs: list[float] = []
+    for i in starts:
+        j = min(n, i + horizon)
+        if j - i < 2:
+            continue
+        seg = samples[i:j]
+        sim = model.simulate(
+            float(seg[0][0]),
+            np.array([s[1] for s in seg], dtype=float),
+            np.array([s[2] for s in seg], dtype=float),
+            np.array([s[3] for s in seg], dtype=float),
+            start_hour=int(seg[0][5]) if len(seg[0]) >= 6 else 0,
+            tw0=float(tw[i]),
+        )
+        actual = np.array([s[0] for s in seg[1:]] + [seg[-1][4]], dtype=float)
+        errs.extend((sim[1:] - actual).tolist())
+    if not errs:
+        return float("inf")
+    return float(np.sqrt(np.mean(np.square(errs))))
+
+
+def _holdout_improves(
+    samples: list[tuple], theta_fit: np.ndarray, theta_prior: np.ndarray,
+    step_minutes: float,
+) -> bool:
+    """True if ``theta_fit`` rolls out the held-out tail better than ``theta_prior``."""
+    n = len(samples)
+    horizon = max(4, int(round(DUTY_HOLDOUT_HORIZON_H * 60.0 / step_minutes)))
+    tail = max(horizon, int(n * DUTY_HOLDOUT_FRACTION))
+    first = max(0, n - tail)
+    stride = max(1, horizon // 4)
+    starts = list(range(first, max(first + 1, n - 1), stride))
+    fit = _rollout_rmse(samples, theta_fit, step_minutes, starts, horizon)
+    prior = _rollout_rmse(samples, theta_prior, step_minutes, starts, horizon)
+    return fit < prior
 
 
 # ---------------------------------------------------------------------------
@@ -291,51 +339,69 @@ def batch_fit_auto(
         fit_cols.append(5)
     fit_cols = sorted(set(fit_cols))
 
-    theta = adaptive_prior.copy()
+    def _fit(cols: list[int]) -> np.ndarray:
+        """Iterative two-step identification for the given regressor columns."""
+        theta = adaptive_prior.copy()
+        tw = _forward_filter_tw(samples, k_wa=theta[5])
 
-    # ---- Iterative two-step identification ----
-    tw = _forward_filter_tw(samples, k_wa=theta[5])
+        for iteration in range(n_iterations):
+            phi = np.zeros((len(samples), 6), dtype=float)
+            phi[:, 0] = t_out - indoor
+            phi[:, 1] = sol
+            phi[:, 2] = u
+            phi[:, 3] = 1.0
+            phi[:, 4] = tw[:len(samples)] - indoor
+            if vent_available and vent_effect is not None:
+                phi[:, 5] = vent_effect
 
-    for iteration in range(n_iterations):
-        phi = np.zeros((len(samples), 6), dtype=float)
-        phi[:, 0] = t_out - indoor
-        phi[:, 1] = sol
-        phi[:, 2] = u
-        phi[:, 3] = 1.0
-        phi[:, 4] = tw[:len(samples)] - indoor
-        if vent_available and vent_effect is not None:
-            phi[:, 5] = vent_effect
+            # Adjust target for params NOT being fitted (each column maps to a param).
+            y_adj = y.copy()
+            for col in range(phi.shape[1]):
+                if col not in cols:
+                    y_adj -= adaptive_prior[COL_TO_PARAM[col]] * phi[:, col]
 
-        # Adjust target for params NOT being fitted (each column maps to a param).
-        y_adj = y.copy()
-        for col in range(phi.shape[1]):
-            if col not in fit_cols:
-                y_adj -= adaptive_prior[COL_TO_PARAM[col]] * phi[:, col]
+            phi_sub = phi[:, cols]
+            prior_sub = np.array(
+                [adaptive_prior[COL_TO_PARAM[col]] for col in cols], dtype=float
+            )
 
-        phi_sub = phi[:, fit_cols]
-        prior_sub = np.array(
-            [adaptive_prior[COL_TO_PARAM[col]] for col in fit_cols], dtype=float
-        )
+            w = np.ones(len(y_adj), dtype=float)
+            theta_sub = prior_sub.copy()
+            for _ in range(max(1, irls_iters)):
+                theta_sub = _weighted_ridge(phi_sub, y_adj, w, ridge_actual, prior_sub)
+                resid = y_adj - phi_sub @ theta_sub
+                scale = 1.4826 * np.median(np.abs(resid - np.median(resid))) + 1e-6
+                delta = max(HUBER_DELTA, scale)
+                a = np.abs(resid)
+                w = np.where(a <= delta, 1.0, delta / np.maximum(a, 1e-9))
 
-        w = np.ones(len(y_adj), dtype=float)
-        theta_sub = prior_sub.copy()
-        for _ in range(max(1, irls_iters)):
-            theta_sub = _weighted_ridge(phi_sub, y_adj, w, ridge_actual, prior_sub)
-            resid = y_adj - phi_sub @ theta_sub
-            scale = 1.4826 * np.median(np.abs(resid - np.median(resid))) + 1e-6
-            delta = max(HUBER_DELTA, scale)
-            a = np.abs(resid)
-            w = np.where(a <= delta, 1.0, delta / np.maximum(a, 1e-9))
+            for i, col in enumerate(cols):
+                theta[COL_TO_PARAM[col]] = theta_sub[i]
 
-        for i, col in enumerate(fit_cols):
-            theta[COL_TO_PARAM[col]] = theta_sub[i]
+            theta[5] = float(np.clip(theta[4] / C_RATIO_3R2C, 0.001, 0.50))
 
-        theta[5] = float(np.clip(theta[4] / C_RATIO_3R2C, 0.001, 0.50))
+            if iteration < n_iterations - 1:
+                tw = _forward_filter_tw(samples, k_wa=theta[5])
 
-        if iteration < n_iterations - 1:
-            tw = _forward_filter_tw(samples, k_wa=theta[5])
+        return np.clip(theta, PARAM_LOWER_3R2C, PARAM_UPPER_3R2C)
 
-    theta = np.clip(theta, PARAM_LOWER_3R2C, PARAM_UPPER_3R2C)
+    theta = _fit(fit_cols)
+
+    # A fitted duty gain must be plausible AND help a held-out multi-step
+    # rollout; otherwise refit without it so kh stays at the prior (closed-loop
+    # data can make kh collapse to ~0 while kg soaks up the heating).
+    if duty_input and 2 in fit_cols:
+        kh_prior = float(adaptive_prior[2])
+        ok = theta[2] >= DUTY_KH_MIN_FRACTION * kh_prior
+        if ok:
+            ok = _holdout_improves(
+                samples, theta, _fit([c for c in fit_cols if c != 2]),
+                step_minutes,
+            )
+        if not ok:
+            theta = _fit([c for c in fit_cols if c != 2])
+            theta[2] = kh_prior
+
     tw_final = _forward_filter_tw(samples, k_wa=theta[5])
     tw_last = float(tw_final[-1])
 

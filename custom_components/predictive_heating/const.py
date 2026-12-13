@@ -59,6 +59,14 @@ DUTY_SCALE = LEGACY_U_MAX / DUTY_U_MAX
 # assumption (typical underfloor heating, well-insulated room); converted to
 # per-step units with the step length. The batch fit corrects it from data.
 DUTY_KH_PRIOR_K_PER_H = 0.5
+# A fitted duty kh below this fraction of the prior is rejected (closed-loop data
+# can drive it to ~0); it must also improve a held-out multi-step rollout.
+DUTY_KH_MIN_FRACTION = 0.3
+DUTY_HOLDOUT_FRACTION = 0.3
+DUTY_HOLDOUT_HORIZON_H = 12.0
+# kh of the legacy proxy model (per step); duty-zone energy weight is scaled by
+# kh_model / KH_PRIOR_LEGACY so a kelvin costs the same in both zone kinds.
+KH_PRIOR_LEGACY = 0.20
 # Heating-curve fit (flow temperature vs outdoor temperature).
 FLOW_CURVE_MIN_POINTS = 24
 FLOW_CURVE_MIN_DUTY = 0.2
