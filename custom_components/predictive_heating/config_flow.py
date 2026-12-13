@@ -64,14 +64,59 @@ from .const import (
 
 
 def _opt(key: str, value: Any) -> vol.Marker:
-    """Optional key that only carries a default when a real value exists.
+    """Optional key whose current value is only *suggested* in the form.
 
-    Avoids feeding ``None`` into selectors (e.g. EntitySelector), which would
-    fail validation when the user leaves an optional entity field empty.
+    A ``default`` would silently refill a field the user cleared (voluptuous
+    inserts the default for a missing key), so an optional entity could never
+    be removed. ``suggested_value`` pre-fills the field but leaves it clearable.
+    It also avoids feeding ``None`` into selectors, which would fail validation.
     """
     if value is None:
         return vol.Optional(key)
-    return vol.Optional(key, default=value)
+    return vol.Optional(key, description={"suggested_value": value})
+
+
+# Optional entity fields: left empty in the form means "remove".
+GLOBAL_OPTIONAL_KEYS = (
+    CONF_PRICE_ENTITY,
+    CONF_CO2_ENTITY,
+    CONF_OUTDOOR_SENSOR,
+    CONF_VENTILATION_SENSOR,
+    CONF_FLOW_TEMP_SENSOR,
+)
+ZONE_OPTIONAL_KEYS = (
+    CONF_TEMP_SENSOR,
+    CONF_OUTDOOR_SENSOR,
+    CONF_IRRADIANCE_SENSOR,
+    CONF_SOLAR_FORECAST_ENTITIES,
+    CONF_HEAT_INPUT_ENTITY,
+)
+
+
+def _is_empty(value: Any) -> bool:
+    return value is None or value == "" or value == []
+
+
+def _apply_cleared(
+    merged: dict[str, Any],
+    user_input: dict[str, Any],
+    keys: tuple[str, ...],
+    entry_data: dict[str, Any],
+) -> None:
+    """Drop optional keys the user left empty from the merged options.
+
+    The merged dict also carries the old value (from the entry data or earlier
+    options); a key missing in ``user_input`` or submitted empty means cleared.
+    A value that lives in ``entry.data`` (initial setup) would shine through
+    again when data and options are merged on read, so it is shadowed by
+    ``None`` instead of being dropped.
+    """
+    for key in keys:
+        if not _is_empty(user_input.get(key)):
+            continue
+        merged.pop(key, None)
+        if key in entry_data and not _is_empty(entry_data[key]):
+            merged[key] = None
 
 
 def _req(key: str, value: Any) -> vol.Marker:
@@ -294,6 +339,7 @@ class PredictiveHeatingOptionsFlow(OptionsFlow):
         if user_input is not None:
             merged = {**self._entry.data, **self._options, **user_input}
             merged[CONF_ZONES] = self._options.get(CONF_ZONES, [])
+            _apply_cleared(merged, user_input, GLOBAL_OPTIONAL_KEYS, dict(self._entry.data))
             return self.async_create_entry(title="", data=merged)
         defaults = {**self._entry.data, **self._options}
         return self.async_show_form(
@@ -306,6 +352,9 @@ class PredictiveHeatingOptionsFlow(OptionsFlow):
             return self.async_abort(reason="max_zones_reached")
         if user_input is not None:
             zone = dict(user_input)
+            for key in ZONE_OPTIONAL_KEYS:
+                if _is_empty(zone.get(key)):
+                    zone.pop(key, None)
             climate_entity = zone[CONF_CLIMATE_ENTITY]
             zone[CONF_ZONE_ID] = climate_entity.split(".", 1)[-1]
             if not zone.get("name"):
