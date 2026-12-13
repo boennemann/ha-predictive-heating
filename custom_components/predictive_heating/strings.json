@@ -8,6 +8,8 @@
           "weather_entity": "Weather entity",
           "price_entity": "Energy price sensor (optional)",
           "co2_entity": "CO2 intensity sensor (optional)",
+          "flow_temp_sensor": "Heating flow temperature sensor (optional)",
+          "flow_temp_reference_delta": "Flow temperature reference lift (K)",
           "price_optimize": "Enable price-aware scheduling",
           "mode": "Optimization profile",
           "horizon_hours": "Prediction horizon (hours)",
