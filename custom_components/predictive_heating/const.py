@@ -135,6 +135,10 @@ BUFFER_DAYS = 45
 REFIT_INTERVAL_HOURS = 6
 # Need at least this many accepted transitions before the first batch refit.
 MIN_REFIT_SAMPLES = 48
+# An observation older than this many cycle lengths (max of control step and
+# update interval) is stale after skipped samples and is never paired with the
+# current one (neither for buffer rows nor for residual checks).
+STALE_OBS_FACTOR = 1.5
 
 # CO2 optimisation: scale factor converting CO2 intensity to an equivalent
 # price multiplier. At CO2_SCALE=1.0 and BASELINE=200 g/kWh, a reading of

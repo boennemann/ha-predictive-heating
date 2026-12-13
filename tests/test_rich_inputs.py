@@ -162,7 +162,7 @@ async def test_measured_u_and_flow_are_buffered_with_flow_column(
     )
     core = coordinator._zones["vt"]
     assert core.last_buffer_obs is not None
-    core.last_buffer_obs["time"] -= timedelta(hours=1)
+    core.last_buffer_obs["time"] -= timedelta(minutes=40)
     await coordinator.async_refresh()
     assert core.buffer
     row = core.buffer[-1]

@@ -71,6 +71,7 @@ from .const import (
     MAX_SAMPLE_JUMP,
     MIN_REFIT_SAMPLES,
     MODE_WEIGHTS,
+    STALE_OBS_FACTOR,
     OUTLIER_ABS_CAP,
     REFIT_INTERVAL_HOURS,
     SETPOINT_READBACK_TOLERANCE,
@@ -569,8 +570,25 @@ class PredictiveHeatingCoordinator(DataUpdateCoordinator):
         # 1) Disturbance detection from one-step residual.
         in_hold = core.disturbance_until is not None and now < core.disturbance_until
         disturbance = in_hold
-        if core.last_obs is not None and indoor is not None:
-            prev = core.last_obs
+        step_min = self._global(CONF_STEP_MINUTES, DEFAULT_STEP_MINUTES)
+        # An observation older than this (skipped cycles in between) no longer
+        # describes the state one step ago: never pair it with the current one.
+        max_gap = timedelta(
+            minutes=STALE_OBS_FACTOR
+            * max(
+                step_min,
+                self._global(CONF_UPDATE_INTERVAL, DEFAULT_UPDATE_INTERVAL),
+            )
+        )
+        prev_obs = core.last_obs
+        if (
+            prev_obs is not None
+            and prev_obs.get("time") is not None
+            and now - prev_obs["time"] > max_gap
+        ):
+            prev_obs = None
+        if prev_obs is not None and indoor is not None:
+            prev = prev_obs
             # Predicted temperature change from the batch model (or default if cold start).
             if core.model is not None:
                 predicted_delta = core.model.predict_delta(
@@ -599,11 +617,12 @@ class PredictiveHeatingCoordinator(DataUpdateCoordinator):
 
         result.disturbance = disturbance
 
-        step_min = self._global(CONF_STEP_MINUTES, DEFAULT_STEP_MINUTES)
-
         # ---- Step-spaced buffering for the stable batch fit ------------------
         if sample_ok:
             lb = core.last_buffer_obs
+            if lb is not None and now - lb["time"] > max_gap:
+                # Stale start of a transition (skipped cycles in between).
+                core.last_buffer_obs = lb = None
             elapsed_ok = (
                 lb is not None
                 and (now - lb["time"]).total_seconds() >= 0.9 * step_min * 60
@@ -650,6 +669,10 @@ class PredictiveHeatingCoordinator(DataUpdateCoordinator):
                     "flow": flow_now,
                     "time": now,
                 }
+        elif indoor is not None:
+            # Skipped for a missing u/sol: the next row must not start from an
+            # observation taken before the gap.
+            core.last_buffer_obs = None
 
         # Cap the rolling buffer.
         max_samples = max(MIN_REFIT_SAMPLES, int(BUFFER_DAYS * 24 * 60 / step_min))
@@ -689,7 +712,10 @@ class PredictiveHeatingCoordinator(DataUpdateCoordinator):
                 "sol": sol_now,
                 "u": u_now,
                 "vent": vent_now,
+                "time": now,
             }
+        elif indoor is not None:
+            core.last_obs = None
 
         # Forecast/control from the batch model + online hourly bias.
         if core.model is not None:
