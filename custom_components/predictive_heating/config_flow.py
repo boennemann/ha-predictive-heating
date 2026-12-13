@@ -39,6 +39,7 @@ from .const import (
     CONF_UPDATE_INTERVAL,
     CONF_VENTILATION_SENSOR,
     CONF_WEATHER_ENTITY,
+    CONF_ALLOW_AUTONOMOUS_WRITES,
     CONF_ZONE_ENABLED,
     CONF_ZONE_ID,
     CONF_ZONE_MODE,
@@ -294,6 +295,10 @@ def _zone_schema(defaults: dict[str, Any]) -> vol.Schema:
                     options=ZONE_MODES, translation_key="zone_mode"
                 )
             ),
+            vol.Optional(
+                CONF_ALLOW_AUTONOMOUS_WRITES,
+                default=bool(defaults.get(CONF_ALLOW_AUTONOMOUS_WRITES, False)),
+            ): selector.BooleanSelector(),
             vol.Optional(
                 CONF_ZONE_ENABLED, default=defaults.get(CONF_ZONE_ENABLED, True)
             ): selector.BooleanSelector(),

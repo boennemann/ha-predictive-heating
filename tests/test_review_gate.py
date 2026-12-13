@@ -7,6 +7,7 @@ import pytest
 from homeassistant.core import HomeAssistant
 
 from custom_components.predictive_heating.const import (
+    CONF_ALLOW_AUTONOMOUS_WRITES,
     CONF_ZONE_MODE,
     ZONE_MODE_ADVISORY,
     ZONE_MODE_AUTO,
@@ -33,8 +34,10 @@ async def _advisory(hass, zone_extra: dict, kh: float, rmse: float = 0.2) -> boo
     [
         ({}, 0.25, True),  # no explicit mode
         ({CONF_ZONE_MODE: ZONE_MODE_ADVISORY}, 0.25, True),
-        ({CONF_ZONE_MODE: ZONE_MODE_AUTO}, 0.01, True),  # collapsed kh
-        ({CONF_ZONE_MODE: ZONE_MODE_AUTO}, 0.25, False),
+        ({CONF_ZONE_MODE: ZONE_MODE_AUTO}, 0.25, True),  # no explicit opt-in
+        ({CONF_ZONE_MODE: ZONE_MODE_AUTO, CONF_ALLOW_AUTONOMOUS_WRITES: True}, 0.01, True),
+        ({CONF_ZONE_MODE: ZONE_MODE_ADVISORY, CONF_ALLOW_AUTONOMOUS_WRITES: True}, 0.25, True),
+        ({CONF_ZONE_MODE: ZONE_MODE_AUTO, CONF_ALLOW_AUTONOMOUS_WRITES: True}, 0.25, False),
     ],
 )
 async def test_measured_zone_autonomy_gate(

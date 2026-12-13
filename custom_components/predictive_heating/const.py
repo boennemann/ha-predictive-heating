@@ -34,6 +34,8 @@ CONF_COMFORT_MAX = "comfort_max"
 CONF_COMFORT_TARGET = "comfort_target"
 CONF_ZONE_MODE = "zone_mode"
 CONF_ZONE_ENABLED = "enabled"
+# Explicit opt-in: a zone with a measured heat input may write setpoints on its own.
+CONF_ALLOW_AUTONOMOUS_WRITES = "allow_autonomous_writes"
 # Per-zone "rich inputs" (all optional).
 CONF_SOLAR_FORECAST_ENTITIES = "solar_forecast_entities"
 CONF_SOLAR_SCALE_W = "solar_scale_w"

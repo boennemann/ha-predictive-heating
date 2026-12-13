@@ -43,6 +43,7 @@ from .const import (
     CONF_UPDATE_INTERVAL,
     CONF_VENTILATION_SENSOR,
     CONF_WEATHER_ENTITY,
+    CONF_ALLOW_AUTONOMOUS_WRITES,
     CONF_ZONE_ENABLED,
     CONF_ZONE_ID,
     CONF_ZONE_MODE,
@@ -926,7 +927,9 @@ class PredictiveHeatingCoordinator(DataUpdateCoordinator):
             # autonomous mode, and only with a plausible heating gain.
             kh_prior = DUTY_KH_PRIOR_K_PER_H * step_min / 60.0
             fit_ok = fit_ok and model.kh >= DUTY_KH_MIN_FRACTION * kh_prior
-            if zone_mode != ZONE_MODE_AUTO:
+            if zone_mode != ZONE_MODE_AUTO or not bool(
+                cfg.get(CONF_ALLOW_AUTONOMOUS_WRITES, False)
+            ):
                 zone_mode = ZONE_MODE_ADVISORY
         advisory = (
             not enabled
