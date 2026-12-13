@@ -13,7 +13,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 from homeassistant.util import dt as dt_util
 
-from . import climate_io
+from . import climate_io, inputs
 from .const import (
     BUFFER_DAYS,
     CO2_BASELINE,
@@ -25,12 +25,19 @@ from .const import (
     CONF_COMFORT_MAX,
     CONF_COMFORT_MIN,
     CONF_COMFORT_TARGET,
+    CONF_FLOW_TEMP_REFERENCE_DELTA,
+    CONF_FLOW_TEMP_SENSOR,
+    CONF_HEAT_INPUT_ATTRIBUTE,
+    CONF_HEAT_INPUT_ENTITY,
     CONF_HORIZON_HOURS,
     CONF_IRRADIANCE_SENSOR,
     CONF_MODE,
     CONF_OUTDOOR_SENSOR,
     CONF_PRICE_ENTITY,
     CONF_PRICE_OPTIMIZE,
+    CONF_SETPOINT_LOOKAHEAD_MINUTES,
+    CONF_SOLAR_FORECAST_ENTITIES,
+    CONF_SOLAR_SCALE_W,
     CONF_STEP_MINUTES,
     CONF_TEMP_SENSOR,
     CONF_UPDATE_INTERVAL,
@@ -43,15 +50,23 @@ from .const import (
     DEFAULT_COMFORT_MAX,
     DEFAULT_COMFORT_MIN,
     DEFAULT_COMFORT_TARGET,
+    DEFAULT_FLOW_TEMP_REFERENCE_DELTA,
     DEFAULT_HORIZON_HOURS,
     DEFAULT_MODE,
+    DEFAULT_SETPOINT_LOOKAHEAD_MINUTES,
+    DEFAULT_SOLAR_SCALE_W,
     DEFAULT_STEP_MINUTES,
     DEFAULT_UPDATE_INTERVAL,
     DISTURBANCE_DROP_MIN,
     DISTURBANCE_DROP_SIGMA,
     DISTURBANCE_HOLD,
     DOMAIN,
+    DUTY_U_MAX,
     FIT_RMSE_AUTONOMY_THRESHOLD,
+    FLOW_CURVE_MIN_DUTY,
+    FLOW_CURVE_MIN_POINTS,
+    FLOW_TEMP_MAX,
+    FLOW_TEMP_MIN,
     HBIAS_ALPHA,
     MAX_SAMPLE_JUMP,
     MIN_REFIT_SAMPLES,
@@ -142,6 +157,14 @@ class ZoneResult:
     forecast: list[dict] = field(default_factory=list)
     horizon_hours: float | None = None
     step_minutes: int | None = None
+    u_source: str = inputs.U_SOURCE_PROXY
+    solar_source: str = inputs.SOLAR_SOURCE_WEATHER
+    sol_now: float | None = None
+    u_now: float | None = None
+    sol_forecast: list[float] = field(default_factory=list)
+    flow_curve_a: float | None = None
+    flow_curve_b: float | None = None
+    flow_curve_n: int | None = None
 
 
 @dataclass
@@ -161,6 +184,8 @@ class _ZoneCore:
     hourly_bias: np.ndarray = field(default_factory=lambda: np.zeros(24))
     tw: float = 0.0
     last_buffer_obs: dict | None = None
+    flow_curve: tuple[float, float, int] | None = None
+    last_flow: float | None = None
 
 
 class PredictiveHeatingCoordinator(DataUpdateCoordinator):
@@ -209,14 +234,30 @@ class PredictiveHeatingCoordinator(DataUpdateCoordinator):
         self._zones = {}
         for cfg in self._zone_configs():
             zone_id = cfg[CONF_ZONE_ID]
+            signature = self.zone_inputs(cfg).signature
             model = self.store.get_model(zone_id)
+            stored_buffer = self.store.get_buffer(zone_id)
+            if (model is not None or stored_buffer) and not inputs.signature_matches(
+                self.store.get_signature(zone_id), signature
+            ):
+                _LOGGER.info(
+                    "Zone %s: input configuration changed (%s -> %s); "
+                    "clearing its learned model and buffer",
+                    zone_id,
+                    self.store.get_signature(zone_id) or "legacy",
+                    signature,
+                )
+                self.store.clear_zone(zone_id)
+                model = None
+                stored_buffer = []
+            self.store.set_signature(zone_id, signature)
             init_scale = model.rmse if (model is not None and model.rmse is not None) else 0.1
             self._zones[zone_id] = _ZoneCore(
                 config=cfg,
                 residual_tracker=ResidualTracker(init_scale=init_scale),
                 runtime=climate_io.ZoneRuntime(zone_id=zone_id),
                 model=model,
-                buffer=[list(row) for row in self.store.get_buffer(zone_id)],
+                buffer=[list(row) for row in stored_buffer],
                 hourly_bias=model.hourly_bias.copy() if (model is not None and model.hourly_bias is not None) else np.zeros(24),
                 tw=model.tw if (model is not None and hasattr(model, 'tw')) else 0.0,
             )
@@ -278,7 +319,62 @@ class PredictiveHeatingCoordinator(DataUpdateCoordinator):
         self.hass.async_create_task(_save())
 
     # ---------------------------------------------------------------- inputs
-    def _current_outdoor_solar(self, cfg: dict) -> tuple[float, float]:
+    def zone_inputs(self, cfg: dict) -> inputs.ZoneInputs:
+        """Rich-input configuration of a zone (defaults when unconfigured)."""
+        entities = cfg.get(CONF_SOLAR_FORECAST_ENTITIES) or ()
+        if isinstance(entities, str):
+            entities = (entities,)
+        try:
+            scale = float(cfg.get(CONF_SOLAR_SCALE_W) or DEFAULT_SOLAR_SCALE_W)
+        except (TypeError, ValueError):
+            scale = DEFAULT_SOLAR_SCALE_W
+        try:
+            lookahead = float(
+                cfg.get(CONF_SETPOINT_LOOKAHEAD_MINUTES)
+                or DEFAULT_SETPOINT_LOOKAHEAD_MINUTES
+            )
+        except (TypeError, ValueError):
+            lookahead = float(DEFAULT_SETPOINT_LOOKAHEAD_MINUTES)
+        try:
+            ref = float(
+                self._global(CONF_FLOW_TEMP_REFERENCE_DELTA)
+                or DEFAULT_FLOW_TEMP_REFERENCE_DELTA
+            )
+        except (TypeError, ValueError):
+            ref = DEFAULT_FLOW_TEMP_REFERENCE_DELTA
+        return inputs.ZoneInputs(
+            solar_entities=tuple(entities),
+            solar_scale=scale,
+            irradiance_sensor=cfg.get(CONF_IRRADIANCE_SENSOR) or None,
+            heat_entity=cfg.get(CONF_HEAT_INPUT_ENTITY) or None,
+            heat_attribute=cfg.get(CONF_HEAT_INPUT_ATTRIBUTE) or None,
+            lookahead_minutes=lookahead,
+            flow_sensor=self._global(CONF_FLOW_TEMP_SENSOR) or None,
+            flow_ref_delta=ref,
+        )
+
+    def _read_flow(self, entity_id: str | None) -> float | None:
+        """Read the heating flow temperature, or None when unusable."""
+        if not entity_id:
+            return None
+        state = self.hass.states.get(entity_id)
+        if state is None:
+            return None
+        try:
+            value = float(state.state)
+        except (TypeError, ValueError):
+            return None
+        return value if FLOW_TEMP_MIN <= value <= FLOW_TEMP_MAX else None
+
+    def _current_outdoor_solar(
+        self, cfg: dict, zi: inputs.ZoneInputs | None = None
+    ) -> tuple[float, float | None]:
+        """Current outdoor temperature and solar input.
+
+        Solar precedence: solar forecast entities > irradiance sensor > weather
+        proxy. With solar entities configured but none readable, ``sol`` is
+        None so the caller skips the learning sample instead of mixing units.
+        """
         weather = self._global(CONF_WEATHER_ENTITY)
         t_out = 10.0
         sol = 0.0
@@ -310,6 +406,10 @@ class PredictiveHeatingCoordinator(DataUpdateCoordinator):
                     sol = max(0.0, min(1.0, float(istate.state) / 1000.0))
                 except (TypeError, ValueError):
                     pass
+        if zi is not None and zi.solar_entities:
+            sol = inputs.solar_now(
+                [self.hass.states.get(e) for e in zi.solar_entities], zi.solar_scale
+            )
         return t_out, sol
 
     def _read_optional_temp(self, entity_id: str | None) -> float | None:
@@ -406,9 +506,33 @@ class PredictiveHeatingCoordinator(DataUpdateCoordinator):
             )
             indoor = None
         current_setpoint = climate_io.read_setpoint(self.hass, climate_entity)
-        t_out_now, sol_now = self._current_outdoor_solar(cfg)
+        zi = self.zone_inputs(cfg)
+        t_out_now, sol_now = self._current_outdoor_solar(cfg, zi)
         vent_now = self._read_optional_temp(self._global(CONF_VENTILATION_SENSOR))
         now = dt_util.utcnow()
+
+        # Heat input u: measured duty (optionally scaled by the flow-temperature
+        # lift) for zones with a heat-input entity, else the setpoint proxy.
+        flow_now = None
+        if zi.flow_on:
+            flow_now = self._read_flow(zi.flow_sensor)
+            if flow_now is not None:
+                core.last_flow = flow_now
+        u_now: float | None = None
+        if indoor is not None:
+            if zi.measured:
+                duty = inputs.read_duty(
+                    self.hass.states.get(zi.heat_entity), zi.heat_attribute
+                )
+                if duty is not None and (flow_now is not None or not zi.flow_on):
+                    u_now = inputs.effective_u(
+                        duty, flow_now, indoor, zi.flow_ref_delta
+                    )
+            elif current_setpoint is not None:
+                u_now = RCModel3R2C.heat_demand(current_setpoint, indoor)
+        # Without a usable u or solar value the sample is not recorded (mixing
+        # sources would corrupt the model).
+        sample_ok = indoor is not None and u_now is not None and sol_now is not None
 
         result = ZoneResult(
             zone_id=zone_id,
@@ -416,6 +540,10 @@ class PredictiveHeatingCoordinator(DataUpdateCoordinator):
             enabled=enabled,
             indoor=indoor,
             current_setpoint=current_setpoint,
+            u_source=zi.u_source,
+            solar_source=zi.solar_source,
+            sol_now=None if sol_now is None else round(float(sol_now), 3),
+            u_now=None if u_now is None else round(float(u_now), 3),
         )
 
         # 1) Disturbance detection from one-step residual.
@@ -454,7 +582,7 @@ class PredictiveHeatingCoordinator(DataUpdateCoordinator):
         step_min = self._global(CONF_STEP_MINUTES, DEFAULT_STEP_MINUTES)
 
         # ---- Step-spaced buffering for the stable batch fit ------------------
-        if indoor is not None and current_setpoint is not None:
+        if sample_ok:
             lb = core.last_buffer_obs
             elapsed_ok = (
                 lb is not None
@@ -464,12 +592,13 @@ class PredictiveHeatingCoordinator(DataUpdateCoordinator):
                 core.last_buffer_obs = None
             elif elapsed_ok:
                 hour = lb["time"].hour
-                core.buffer.append(
-                    [
-                        lb["indoor"], lb["t_out"], lb["sol"], lb["u"], indoor,
-                        hour, lb.get("vent"),
-                    ]
-                )
+                row = [
+                    lb["indoor"], lb["t_out"], lb["sol"], lb["u"], indoor,
+                    hour, lb.get("vent"),
+                ]
+                if zi.flow_on:
+                    row.append(lb.get("flow"))
+                core.buffer.append(row)
                 # Online per-hour bias update.
                 if core.model is not None:
                     phi_lb = core.model.regressor(
@@ -496,8 +625,9 @@ class PredictiveHeatingCoordinator(DataUpdateCoordinator):
                     "indoor": indoor,
                     "t_out": t_out_now,
                     "sol": sol_now,
-                    "u": RCModel3R2C.heat_demand(current_setpoint, indoor),
+                    "u": u_now,
                     "vent": vent_now,
+                    "flow": flow_now,
                     "time": now,
                 }
 
@@ -519,13 +649,25 @@ class PredictiveHeatingCoordinator(DataUpdateCoordinator):
                 core.hourly_bias = core.model.hourly_bias.copy()
                 core.tw = core.model.tw
 
+        if zi.flow_on:
+            core.flow_curve = inputs.fit_heating_curve(
+                core.buffer,
+                zi.flow_ref_delta,
+                min_points=FLOW_CURVE_MIN_POINTS,
+                min_duty=FLOW_CURVE_MIN_DUTY,
+            )
+            if core.flow_curve is not None:
+                result.flow_curve_a = round(core.flow_curve[0], 3)
+                result.flow_curve_b = round(core.flow_curve[1], 4)
+                result.flow_curve_n = core.flow_curve[2]
+
         # Record this observation for next cycle.
-        if indoor is not None and current_setpoint is not None:
+        if sample_ok:
             core.last_obs = {
                 "indoor": indoor,
                 "t_out": t_out_now,
                 "sol": sol_now,
-                "u": RCModel3R2C.heat_demand(current_setpoint, indoor),
+                "u": u_now,
                 "vent": vent_now,
             }
 
@@ -561,11 +703,54 @@ class PredictiveHeatingCoordinator(DataUpdateCoordinator):
             None if vent_now is None else np.full(len(t_out_fc), vent_now, dtype=float)
         )
 
+        # Solar forecast for this zone: forecast entities when configured (with
+        # the weather proxy as fallback only if they yield no series at all),
+        # otherwise the weather proxy. An irradiance sensor has no forecast, so
+        # the proxy stays the forecast source in that case.
+        sol_zone = sol_fc
+        if zi.solar_entities:
+            grid = [
+                dt_util.now() + timedelta(minutes=step_min * k)
+                for k in range(len(t_out_fc))
+            ]
+            series = inputs.solar_forecast(
+                [self.hass.states.get(e) for e in zi.solar_entities],
+                grid,
+                zi.solar_scale,
+            )
+            if series is not None:
+                sol_zone = series
+            else:
+                _LOGGER.debug(
+                    "Zone %s: solar entities provide no forecast series; "
+                    "using the weather proxy",
+                    zone_id,
+                )
+        result.sol_forecast = [round(float(v), 3) for v in sol_zone[:8]]
+
+        solve_kwargs: dict = {}
+        if zi.measured:
+            if zi.flow_on:
+                flow_ref = core.last_flow if flow_now is None else flow_now
+                if flow_ref is None and core.flow_curve is None:
+                    solve_kwargs["u_max"] = DUTY_U_MAX
+                else:
+                    flow_pred = inputs.predict_flow(
+                        core.flow_curve,
+                        flow_ref if flow_ref is not None else 0.0,
+                        t_out_fc,
+                    )
+                    solve_kwargs["u_max"] = inputs.flow_u_max(
+                        flow_pred, comfort_target, zi.flow_ref_delta
+                    )
+            else:
+                solve_kwargs["u_max"] = DUTY_U_MAX
+
         plan = mpc.solve(
             model=model,
             t0=indoor,
             t_out=t_out_fc,
-            sol=sol_fc,
+            sol=sol_zone,
             price=price_fc,
             comfort_target=comfort_target,
             comfort_min=comfort_min,
@@ -574,20 +759,34 @@ class PredictiveHeatingCoordinator(DataUpdateCoordinator):
             w_energy=w_energy,
             start_hour=start_hour,
             vent=vent_fc,
+            **solve_kwargs,
         )
 
         free_float = np.asarray(plan.free_float, dtype=float)
         core.coasting = update_coasting(core.coasting, free_float, comfort_max)
         has_authority = not core.coasting
 
-        recommended = recommended_setpoint(
-            indoor,
-            comfort_min,
-            comfort_target,
-            comfort_max,
-            plan.u0,
-            core.coasting,
-        )
+        if zi.measured:
+            # The thermostat's own loop tracks a reference: hand it the planned
+            # temperature a little ahead instead of adding heat demand to it.
+            recommended = inputs.lookahead_setpoint(
+                plan.temperature,
+                step_min,
+                zi.lookahead_minutes,
+                comfort_min,
+                comfort_max,
+                core.coasting,
+                fallback=indoor,
+            )
+        else:
+            recommended = recommended_setpoint(
+                indoor,
+                comfort_min,
+                comfort_target,
+                comfort_max,
+                plan.u0,
+                core.coasting,
+            )
 
         if disturbance and core.hold_setpoint is not None:
             recommended = core.hold_setpoint
@@ -624,10 +823,15 @@ class PredictiveHeatingCoordinator(DataUpdateCoordinator):
         result.horizon_hours = self._global(CONF_HORIZON_HOURS, DEFAULT_HORIZON_HOURS)
         result.step_minutes = step_min
 
-        baseline_u = max(0.0, comfort_target - indoor)
-        result.baseline_heat_demand = round(baseline_u, 2)
-        result.planned_heat_demand = round(float(plan.u0), 2)
-        result.estimated_savings = round(max(0.0, baseline_u - plan.u0), 2)
+        if zi.measured:
+            # u is a duty here, not a temperature offset: the "baseline minus
+            # planned" comparison would mix units, so only the plan is shown.
+            result.planned_heat_demand = round(float(plan.u0), 2)
+        else:
+            baseline_u = max(0.0, comfort_target - indoor)
+            result.baseline_heat_demand = round(baseline_u, 2)
+            result.planned_heat_demand = round(float(plan.u0), 2)
+            result.estimated_savings = round(max(0.0, baseline_u - plan.u0), 2)
 
         # 2) Guardrails.
         manual = climate_io.detect_manual_override(
@@ -668,6 +872,9 @@ class PredictiveHeatingCoordinator(DataUpdateCoordinator):
                 model = replace(core.model, **kwargs)
                 self.store.set_model(zone_id, model)
             self.store.set_buffer(zone_id, [list(row) for row in core.buffer])
+            self.store.set_signature(
+                zone_id, self.zone_inputs(core.config).signature
+            )
         await self.store.async_save()
 
     async def async_train_zone_from_history(self, zone_id: str) -> None:
@@ -686,4 +893,8 @@ class PredictiveHeatingCoordinator(DataUpdateCoordinator):
             core.coasting = False
             core.hourly_bias = np.zeros(24)
             core.tw = 0.0
+            core.flow_curve = None
             self.store.clear_zone(zone_id)
+            self.store.set_signature(
+                zone_id, self.zone_inputs(core.config).signature
+            )

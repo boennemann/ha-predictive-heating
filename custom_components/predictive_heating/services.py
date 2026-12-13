@@ -24,9 +24,12 @@ from .const import (
     CONF_ZONE_ID,
     DEFAULT_STEP_MINUTES,
     DOMAIN,
+    FLOW_TEMP_MAX,
+    FLOW_TEMP_MIN,
     PLAUSIBLE_TEMP_MAX,
     PLAUSIBLE_TEMP_MIN,
 )
+from . import inputs
 from .forecast import clear_sky_index
 from .models.identification import batch_fit_auto
 from .models.rc_model_3r2c import RCModel3R2C
@@ -105,6 +108,14 @@ async def _bootstrap_zone(hass: HomeAssistant, coordinator, cfg: dict, days: int
         entity_ids.append(weather_entity)
     if vent_sensor:
         entity_ids.append(vent_sensor)
+    zi = coordinator.zone_inputs(cfg)
+    for extra in (
+        *zi.solar_entities,
+        zi.heat_entity,
+        zi.flow_sensor if zi.flow_on else None,
+    ):
+        if extra and extra not in entity_ids:
+            entity_ids.append(extra)
 
     raw = await get_instance(hass).async_add_executor_job(
         history.get_significant_states,
@@ -161,6 +172,32 @@ async def _bootstrap_zone(hass: HomeAssistant, coordinator, cfg: dict, days: int
             except (TypeError, ValueError):
                 continue
 
+    # Rich inputs: measured duty, flow temperature and solar entity histories.
+    duty_pairs, flow_pairs = [], []
+    if zi.measured:
+        for state in raw.get(zi.heat_entity, []):
+            duty = inputs.read_duty(state, zi.heat_attribute)
+            if duty is not None:
+                duty_pairs.append((state.last_changed, duty))
+    if zi.flow_on:
+        for state in raw.get(zi.flow_sensor, []):
+            try:
+                value = float(state.state)
+            except (TypeError, ValueError):
+                continue
+            if FLOW_TEMP_MIN <= value <= FLOW_TEMP_MAX:
+                flow_pairs.append((state.last_changed, value))
+    solar_pairs = []
+    for entity in zi.solar_entities:
+        pairs = []
+        for state in raw.get(entity, []):
+            try:
+                pairs.append((state.last_changed, float(state.state)))
+            except (TypeError, ValueError):
+                continue
+        if pairs:
+            solar_pairs.append(pairs)
+
     if len(indoor_pairs) < 10:
         _LOGGER.warning(
             "Not enough history to bootstrap zone %s", cfg.get(CONF_ZONE_ID)
@@ -184,19 +221,50 @@ async def _bootstrap_zone(hass: HomeAssistant, coordinator, cfg: dict, days: int
     lat = hass.config.latitude if hass.config.latitude is not None else 0.0
     lon = hass.config.longitude if hass.config.longitude is not None else 0.0
 
+    duty = _resample(duty_pairs, grid) if duty_pairs else [None] * n
+    flow = _resample(flow_pairs, grid) if flow_pairs else [None] * n
+    solar_series = [_resample(pairs, grid) for pairs in solar_pairs]
+
     samples = []
     for k in range(n - 1):
-        if (
-            indoor[k] is None
-            or indoor[k + 1] is None
-            or setpoint[k] is None
-        ):
+        if indoor[k] is None or indoor[k + 1] is None:
             continue
+        if zi.measured:
+            if duty[k] is None or (zi.flow_on and flow[k] is None):
+                continue
+            u = inputs.effective_u(
+                duty[k],
+                flow[k] if zi.flow_on else None,
+                indoor[k],
+                zi.flow_ref_delta,
+            )
+        else:
+            if setpoint[k] is None:
+                continue
+            u = RCModel3R2C.heat_demand(setpoint[k], indoor[k])
         t_out = outdoor[k] if outdoor[k] is not None else 8.0
-        u = RCModel3R2C.heat_demand(setpoint[k], indoor[k])
-        sol = clear_sky_index(grid[k], lat, lon)
+        if zi.solar_entities:
+            values = [s[k] for s in solar_series if s[k] is not None]
+            if not values:
+                continue
+            sol = max(
+                inputs.SOL_MIN,
+                min(inputs.SOL_MAX, sum(values) / zi.solar_scale),
+            )
+        else:
+            sol = clear_sky_index(grid[k], lat, lon)
         hour = grid[k].hour
-        samples.append((indoor[k], t_out, sol, u, indoor[k + 1], hour, vent[k]))
+        row = (indoor[k], t_out, sol, u, indoor[k + 1], hour, vent[k])
+        if zi.flow_on:
+            row = (*row, flow[k])
+        samples.append(row)
+
+    if not samples and (zi.measured or zi.solar_entities):
+        _LOGGER.warning(
+            "No usable history of the configured rich inputs for zone %s",
+            cfg.get(CONF_ZONE_ID),
+        )
+        return
 
     model = batch_fit_auto(samples, step_minutes=step_min)
     zone_id = cfg[CONF_ZONE_ID]
@@ -213,7 +281,10 @@ async def _bootstrap_zone(hass: HomeAssistant, coordinator, cfg: dict, days: int
         core.hourly_bias = model.hourly_bias.copy()
         if hasattr(model, 'tw'):
             core.tw = model.tw
+    if core is not None:
+        core.flow_curve = None
     coordinator.store.set_model(zone_id, model)
+    coordinator.store.set_signature(zone_id, zi.signature)
     coordinator.store.set_buffer(zone_id, [list(s) for s in samples])
     _LOGGER.info(
         "Bootstrapped zone %s from %d samples (rmse=%s)",

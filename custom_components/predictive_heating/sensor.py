@@ -41,6 +41,11 @@ SENSORS: tuple[ZoneSensorDescription, ...] = (
             "applied_setpoint": z.applied_setpoint,
             "setpoint_in_sync": z.setpoint_in_sync,
             "override_remaining_min": z.override_remaining_min,
+            "u_source": z.u_source,
+            "solar_source": z.solar_source,
+            "sol_now": z.sol_now,
+            "u_now": z.u_now,
+            "sol_forecast": z.sol_forecast,
         },
     ),
     ZoneSensorDescription(
@@ -77,7 +82,12 @@ SENSORS: tuple[ZoneSensorDescription, ...] = (
         native_unit_of_measurement=UnitOfTemperature.CELSIUS,
         entity_category=EntityCategory.DIAGNOSTIC,
         value_fn=lambda z: z.fit_rmse,
-        attr_fn=lambda z: {"k_vent": z.k_vent},
+        attr_fn=lambda z: {
+            "k_vent": z.k_vent,
+            "flow_curve_a": z.flow_curve_a,
+            "flow_curve_b": z.flow_curve_b,
+            "flow_curve_n": z.flow_curve_n,
+        },
     ),
     ZoneSensorDescription(
         key="prediction_error",

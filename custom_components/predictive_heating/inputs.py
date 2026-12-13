@@ -8,6 +8,7 @@ pass state objects (anything with ``.state`` / ``.attributes``) and datetimes.
 from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
 from datetime import datetime
 import math
 
@@ -325,3 +326,55 @@ def signature_matches(stored: str | None, current: str) -> bool:
     if stored is None:
         return is_legacy_signature(current)
     return stored == current
+
+
+# ------------------------------------------------------------ zone configuration
+@dataclass(frozen=True)
+class ZoneInputs:
+    """Rich-input configuration of one zone (all optional)."""
+
+    solar_entities: tuple[str, ...] = ()
+    solar_scale: float = 1000.0
+    irradiance_sensor: str | None = None
+    heat_entity: str | None = None
+    heat_attribute: str | None = None
+    lookahead_minutes: float = 60.0
+    flow_sensor: str | None = None
+    flow_ref_delta: float = 10.0
+
+    @property
+    def measured(self) -> bool:
+        return bool(self.heat_entity)
+
+    @property
+    def flow_on(self) -> bool:
+        # Flow scaling only applies to zones with a measured heat input.
+        return self.measured and bool(self.flow_sensor)
+
+    @property
+    def u_source(self) -> str:
+        if not self.measured:
+            return U_SOURCE_PROXY
+        return U_SOURCE_MEASURED_FLOW if self.flow_on else U_SOURCE_MEASURED
+
+    @property
+    def solar_source(self) -> str:
+        if self.solar_entities:
+            return SOLAR_SOURCE_ENTITIES
+        if self.irradiance_sensor:
+            return SOLAR_SOURCE_IRRADIANCE
+        return SOLAR_SOURCE_WEATHER
+
+    @property
+    def signature(self) -> str:
+        if self.solar_entities:
+            solar = f"{SOLAR_SOURCE_ENTITIES}:" + ",".join(sorted(self.solar_entities))
+        else:
+            solar = self.solar_source
+        return input_signature(
+            self.u_source,
+            solar,
+            self.flow_on,
+            self.solar_scale if self.solar_entities else None,
+            self.flow_ref_delta,
+        )
