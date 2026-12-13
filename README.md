@@ -212,10 +212,17 @@ temperature, flow sensor the mixing-circuit flow, price `sensor.evcc_forecast_pl
 3. Once `model_fit_rmse` is below ~1 °C, flip zones (and the master switch) to autonomous.
 
 **Zones with a measured heat input** (a thermostat duty / `power_percent` entity) are
-advisory unless you explicitly set the zone's control mode to autonomous, and even then
-the integration only writes setpoints while the fit passes the RMSE gate **and** the
-identified heating gain `kh` is at least 30 % of its prior. A collapsed `kh` (which closed-loop
-thermostat data can produce) keeps the zone advisory.
+advisory unless you explicitly set the zone's control mode to autonomous **and** enable
+*Allow autonomous writes* for that zone. Even then the integration only writes setpoints while
+the fit passes the RMSE gate **and** the identified heating gain `kh` is at least 30 % of its
+prior. A collapsed `kh` (which closed-loop thermostat data can produce) keeps the zone advisory.
+
+**Known limitation:** on very slow floors, data recorded while the thermostat's own PI loop
+holds the room at target cannot separate heating gain from slab lag, so `kh` may be
+overestimated up to the 2× prior cap. Long-horizon predictions are then too optimistic. While
+the heating is saturated the setpoint is floored at the comfort target, so comfort holds, but
+price shifting is weaker than it could be. Watch the recommendations for a few weeks before
+enabling autonomous writes.
 
 ## Development / testing
 
