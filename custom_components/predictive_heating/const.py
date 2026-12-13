@@ -65,6 +65,7 @@ DUTY_KH_PRIOR_K_PER_H = 0.5
 # can drive it to ~0); it must also improve a held-out multi-step rollout.
 DUTY_KH_MIN_FRACTION = 0.3
 DUTY_HOLDOUT_FRACTION = 0.3
+DUTY_KH_MAX_FACTOR = 2.0  # an accepted fitted kh is capped at this multiple of the prior
 DUTY_HOLDOUT_HORIZON_H = 12.0
 # kh of the legacy proxy model (per step); duty-zone energy weight is scaled by
 # kh_model / KH_PRIOR_LEGACY so a kelvin costs the same in both zone kinds.

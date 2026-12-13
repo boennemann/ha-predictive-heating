@@ -14,6 +14,7 @@ import numpy as np
 from ..const import (
     DUTY_HOLDOUT_FRACTION,
     DUTY_HOLDOUT_HORIZON_H,
+    DUTY_KH_MAX_FACTOR,
     DUTY_KH_MIN_FRACTION,
     DUTY_KH_PRIOR_K_PER_H,
     DUTY_SCALE,
@@ -147,13 +148,18 @@ def _rollout_rmse(
 
 def _holdout_improves(
     samples: list[tuple], theta_fit: np.ndarray, theta_prior: np.ndarray,
-    step_minutes: float,
+    step_minutes: float, first: int | None = None,
 ) -> bool:
-    """True if ``theta_fit`` rolls out the held-out tail better than ``theta_prior``."""
+    """True if ``theta_fit`` rolls out the held-out tail better than ``theta_prior``.
+
+    ``first`` is the index where the held-out part starts (the fits must not
+    have seen samples from there on); default: the last DUTY_HOLDOUT_FRACTION.
+    """
     n = len(samples)
     horizon = max(4, int(round(DUTY_HOLDOUT_HORIZON_H * 60.0 / step_minutes)))
-    tail = max(horizon, int(n * DUTY_HOLDOUT_FRACTION))
-    first = max(0, n - tail)
+    if first is None:
+        tail = max(horizon, int(n * DUTY_HOLDOUT_FRACTION))
+        first = max(0, n - tail)
     stride = max(1, horizon // 4)
     starts = list(range(first, max(first + 1, n - 1), stride))
     fit = _rollout_rmse(samples, theta_fit, step_minutes, starts, horizon)
@@ -226,6 +232,7 @@ def batch_fit_auto(
     ridge: float = 1e-2,
     irls_iters: int = 5,
     duty_input: bool = False,
+    _kh_mode: str | None = None,
 ) -> RCModel3R2C:
     """Adaptive 3R2C identification with data-informed priors and column selection.
 
@@ -387,18 +394,39 @@ def batch_fit_auto(
 
     theta = _fit(fit_cols)
 
-    # A fitted duty gain must be plausible AND help a held-out multi-step
-    # rollout; otherwise refit without it so kh stays at the prior (closed-loop
-    # data can make kh collapse to ~0 while kg soaks up the heating).
-    if duty_input and 2 in fit_cols:
+    # A fitted duty gain must be plausible AND help a rollout of data the fit
+    # never saw (fit on the first 70 % by time, evaluate on the last 30 %);
+    # otherwise refit without it so kh stays at the prior (closed-loop data can
+    # make kh collapse to ~0 while kg soaks up the heating, or inflate it when
+    # the actuator lags). An accepted kh is capped at DUTY_KH_MAX_FACTOR x prior.
+    # ``_kh_mode`` is internal: "free" / "prior" skip the gate (used for the
+    # train-only fits of the hold-out itself).
+    if duty_input and 2 in fit_cols and _kh_mode != "free":
         kh_prior = float(adaptive_prior[2])
-        ok = theta[2] >= DUTY_KH_MIN_FRACTION * kh_prior
+        ok = _kh_mode is None and theta[2] >= DUTY_KH_MIN_FRACTION * kh_prior
         if ok:
-            ok = _holdout_improves(
-                samples, theta, _fit([c for c in fit_cols if c != 2]),
-                step_minutes,
-            )
-        if not ok:
+            split = int(len(samples) * (1.0 - DUTY_HOLDOUT_FRACTION))
+            ok = split >= n_params + 1 and len(samples) - split >= 4
+            if ok:
+                train = samples[:split]
+                th_free = batch_fit_auto(
+                    train, step_minutes, ridge, irls_iters, True, _kh_mode="free"
+                ).params
+                th_prior = batch_fit_auto(
+                    train, step_minutes, ridge, irls_iters, True, _kh_mode="prior"
+                ).params
+                ok = _holdout_improves(
+                    samples, th_free, th_prior, step_minutes, first=split
+                )
+        if ok:
+            kh_cap = DUTY_KH_MAX_FACTOR * kh_prior
+            if theta[2] > kh_cap:
+                # Refit the other terms around a kh pinned at the cap, so kg
+                # does not keep compensating for the clipped heating gain.
+                adaptive_prior[2] = kh_cap
+                theta = _fit([c for c in fit_cols if c != 2])
+                theta[2] = kh_cap
+        else:
             theta = _fit([c for c in fit_cols if c != 2])
             theta[2] = kh_prior
 

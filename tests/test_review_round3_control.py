@@ -63,3 +63,45 @@ def test_hysteresis_resets_when_the_target_changes():
     # ... but a changed target drops the held value, the new candidate wins.
     assert h.update(22.0, True, 0.5, 19.0, 23.0, 22.0) == 22.0
     assert h.update(21.5, True, 0.5, 19.0, 23.0, 21.5) == 21.5
+
+
+# ---------------------------------------------------- 4: true hold-out split
+def test_holdout_fits_on_the_first_70_percent_and_scores_the_last_30(monkeypatch):
+    from custom_components.predictive_heating.models import identification as ident
+
+    rows = sp.plant(0, 1500, 0.15, setback=False, hold_target=21.0)
+    seen = {}
+    real = ident._holdout_improves
+
+    def spy(samples, theta_fit, theta_prior, step, first=None):
+        seen.update(first=first, n=len(samples), fit=theta_fit, prior=theta_prior)
+        return real(samples, theta_fit, theta_prior, step, first=first)
+
+    monkeypatch.setattr(ident, "_holdout_improves", spy)
+    batch_fit_auto(rows, step_minutes=30.0, duty_input=True)
+    assert seen["n"] == 1500 and seen["first"] == 1050
+    train = batch_fit_auto(rows[:1050], 30.0, duty_input=True, _kh_mode="free").params
+    assert np.allclose(seen["fit"], train)  # the candidate never saw rows 1050+
+    assert seen["prior"][2] == 0.25  # DUTY_KH_PRIOR_K_PER_H * 30 / 60
+
+
+def test_accepted_kh_is_capped_at_a_multiple_of_the_prior(monkeypatch):
+    from custom_components.predictive_heating.models import identification as ident
+
+    rows = sp.plant(0, 1500, 0.15, setback=False, hold_target=21.0)
+    uncapped = batch_fit_auto(rows, step_minutes=30.0, duty_input=True)
+    assert uncapped.params[2] <= 2.0 * 0.25 + 1e-9
+    monkeypatch.setattr(ident, "DUTY_KH_MAX_FACTOR", 1.2)
+    capped = batch_fit_auto(rows, step_minutes=30.0, duty_input=True)
+    assert abs(capped.params[2] - 1.2 * 0.25) < 1e-9
+
+
+def test_held_target_lag_data_keeps_kh_within_the_plausible_range():
+    # Reviewer scenario: slab lag 0.15, room held at the target. The plain fit
+    # inflates kh to ~0.47; it must stay within [0.3x, 2x] of the prior. (The
+    # in-distribution hold-out genuinely prefers the inflated kh here, so the
+    # 12 h open-loop error is NOT guaranteed to beat the prior: open question.)
+    lag = 0.15
+    rows = sp.plant(0, 1500, lag, setback=False, hold_target=21.0)
+    m = batch_fit_auto(rows, step_minutes=30.0, duty_input=True)
+    assert 0.3 * 0.25 <= m.params[2] <= 2.0 * 0.25 + 1e-9
