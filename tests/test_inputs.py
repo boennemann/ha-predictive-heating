@@ -296,3 +296,84 @@ def test_price_points_accept_datetime_key_in_forecast_attribute():
     times, values = _extract_price_points(state)
     assert len(times) == 2
     assert values == [0.25, 0.3]
+
+
+# ------------------------------------------------- evcc compact price shape
+EVCC_RATES = {
+    "start_utc": "2026-12-12T23:00:00+00:00",
+    "deltas_in_minutes": [15, 15, 15, 15, 15, 15, 15],
+    "values": [0.4059, 0.3821, 0.3700, 0.3650, 0.3500, 0.3400, 0.3300, 0.3200],
+}
+
+
+def test_price_points_parse_evcc_compact_rates():
+    state = SimpleNamespace(attributes={"rates": EVCC_RATES})
+    times, values = _extract_price_points(state)
+    assert values == EVCC_RATES["values"]
+    start = datetime(2026, 12, 12, 23, 0, tzinfo=timezone.utc)
+    assert times[0] == start
+    assert times[1] == start + timedelta(minutes=15)
+    assert times[-1] == start + timedelta(minutes=105)
+
+
+def test_price_points_deltas_as_long_as_values_and_irregular():
+    rates = {
+        "start_utc": "2026-12-12T23:00:00+00:00",
+        "deltas_in_minutes": [15, 45, 60],
+        "values": [1.0, 2.0, 3.0],
+    }
+    times, values = _extract_price_points(SimpleNamespace(attributes={"rates": rates}))
+    start = datetime(2026, 12, 12, 23, 0, tzinfo=timezone.utc)
+    assert [t - start for t in times] == [
+        timedelta(0), timedelta(minutes=15), timedelta(minutes=60),
+    ]
+    assert values == [1.0, 2.0, 3.0]
+    # Malformed -> nothing, no exception.
+    assert _extract_price_points(SimpleNamespace(attributes={"rates": {"values": [1]}})) == ([], [])
+
+
+def test_price_forecast_holds_last_value_and_reports_coverage():
+    from custom_components.predictive_heating.forecast import (
+        _interp_series,
+        price_coverage_hours,
+    )
+
+    state = SimpleNamespace(attributes={"rates": EVCC_RATES}, state="9.9")
+    times, values = _extract_price_points(state)
+    grid = [times[0] + timedelta(minutes=30 * k) for k in range(8)]
+    series = _interp_series(times, values, grid, fill=9.9)
+    assert series[0] == pytest.approx(0.4059)
+    assert series[-1] == pytest.approx(0.32)  # last value, not the state (9.9)
+    assert price_coverage_hours(state, now=times[0] + timedelta(minutes=45)) == 1.0
+    assert price_coverage_hours(state, now=times[0] + timedelta(hours=5)) == 0.0
+    assert price_coverage_hours(SimpleNamespace(attributes={}), now=T0) is None
+    assert price_coverage_hours(None) is None
+
+
+def test_mpc_preheats_into_cheap_window_with_duty_u_max():
+    model = RCModel3R2C(params=np.array([0.05, 0.0, 1.5, 0.0, 0.05, 0.01]))
+    n = 24
+    common = dict(
+        model=model,
+        t0=21.0,
+        t_out=np.full(n, 0.0),
+        sol=np.zeros(n),
+        comfort_target=21.0,
+        comfort_min=19.0,
+        comfort_max=23.0,
+        w_comfort=0.2,
+        w_energy=4.0,
+        u_max=1.0,
+    )
+    flat = mpc.solve(price=np.full(n, 0.4), **common)
+    price = np.full(n, 0.8)
+    price[:6] = 0.1  # cheap window now, expensive afterwards
+    shifted = mpc.solve(price=price, **common)
+    # More heat in the cheap window than with a flat price...
+    assert shifted.u[:6].sum() > flat.u[:6].sum() + 0.5
+    # ...and less in the expensive part, with the room kept inside the band.
+    assert shifted.u[6:].sum() < flat.u[6:].sum()
+    assert shifted.temperature[:6].max() > flat.temperature[:6].max() + 0.5
+    assert shifted.temperature.max() <= 23.3
+    assert shifted.temperature.min() >= 18.7
+    assert np.all(shifted.u <= 1.0 + 1e-9)

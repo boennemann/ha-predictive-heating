@@ -162,6 +162,55 @@ async def async_get_weather_forecast(
     return t_out, sol
 
 
+def _extract_compact_rates(rates) -> tuple[list[datetime], list[float]]:
+    """Parse the compact evcc shape ``{start_utc, deltas_in_minutes, values}``.
+
+    Point ``i`` is at ``start_utc + sum(deltas[:i])`` minutes, i.e. ``deltas[i]``
+    is the gap to the next point. ``deltas`` may be one shorter than ``values``
+    (gaps only) or equally long (the last gap is then unused).
+    """
+    if not isinstance(rates, dict):
+        return [], []
+    start = rates.get("start_utc")
+    deltas = rates.get("deltas_in_minutes")
+    vals = rates.get("values")
+    if start is None or not isinstance(deltas, (list, tuple)) or not isinstance(
+        vals, (list, tuple)
+    ):
+        return [], []
+    parsed = dt_util.parse_datetime(start) if isinstance(start, str) else start
+    if parsed is None:
+        return [], []
+    when = dt_util.as_local(parsed)
+    times: list[datetime] = []
+    values: list[float] = []
+    for i, raw in enumerate(vals):
+        try:
+            values.append(float(raw))
+            times.append(when)
+        except (TypeError, ValueError):
+            pass
+        if i < len(deltas):
+            try:
+                when = when + timedelta(minutes=float(deltas[i]))
+            except (TypeError, ValueError):
+                break
+    return times, values
+
+
+def price_coverage_hours(state, now: datetime | None = None) -> float | None:
+    """Hours from ``now`` until the last known price point (0 if exhausted).
+
+    None when no price entity/series is available. Beyond this horizon the
+    forecast holds the last known value.
+    """
+    times, _ = _extract_price_points(state)
+    if not times:
+        return None
+    now = now or dt_util.now()
+    return round(max(0.0, (max(times) - now).total_seconds() / 3600.0), 2)
+
+
 def _extract_price_points(state) -> tuple[list[datetime], list[float]]:
     """Best-effort extraction of timestamped prices from common price integrations."""
     if state is None:
@@ -169,6 +218,9 @@ def _extract_price_points(state) -> tuple[list[datetime], list[float]]:
     attrs = state.attributes
     times: list[datetime] = []
     values: list[float] = []
+    rate_times, rate_values = _extract_compact_rates(attrs.get("rates"))
+    times.extend(rate_times)
+    values.extend(rate_values)
     for key in ("raw_today", "raw_tomorrow", "forecast"):
         series = attrs.get(key)
         if not isinstance(series, list):

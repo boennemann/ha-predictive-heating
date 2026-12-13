@@ -81,6 +81,7 @@ from .forecast import (
     async_get_co2_forecast,
     async_get_price_forecast,
     async_get_weather_forecast,
+    price_coverage_hours,
     solar_proxy,
 )
 from .models.identification import batch_fit_auto
@@ -165,6 +166,7 @@ class ZoneResult:
     flow_curve_a: float | None = None
     flow_curve_b: float | None = None
     flow_curve_n: int | None = None
+    price_coverage_hours: float | None = None
 
 
 @dataclass
@@ -461,11 +463,17 @@ class PredictiveHeatingCoordinator(DataUpdateCoordinator):
             co2_fc = await async_get_co2_forecast(self.hass, co2_entity, n)
             price_fc = price_fc * (1.0 + CO2_SCALE * co2_fc / CO2_BASELINE)
 
+        coverage = (
+            price_coverage_hours(self.hass.states.get(price_entity))
+            if price_entity
+            else None
+        )
         results: dict[str, ZoneResult] = {}
         for zone_id, core in self._zones.items():
             results[zone_id] = await self._update_zone(
                 core, t_out_fc, sol_fc, price_fc, w_comfort, w_energy
             )
+            results[zone_id].price_coverage_hours = coverage
 
         if self._cycle % SAVE_EVERY == 0:
             await self._persist()

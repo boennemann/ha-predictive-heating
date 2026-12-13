@@ -46,6 +46,7 @@ SENSORS: tuple[ZoneSensorDescription, ...] = (
             "sol_now": z.sol_now,
             "u_now": z.u_now,
             "sol_forecast": z.sol_forecast,
+            "price_coverage_hours": z.price_coverage_hours,
         },
     ),
     ZoneSensorDescription(

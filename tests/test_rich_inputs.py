@@ -425,3 +425,29 @@ async def test_bootstrap_uses_rich_input_histories(
     assert coordinator.store.get_signature("vt") == coordinator.zone_inputs(
         coordinator._zone_configs()[0]
     ).signature
+
+
+async def test_price_coverage_hours_is_published(
+    recorder_mock, enable_custom_integrations, hass: HomeAssistant
+):
+    _set_states(hass)
+    start = dt_util.utcnow() - timedelta(hours=1)
+    hass.states.async_set(
+        "sensor.evcc_forecast_planner",
+        "0.30",
+        {
+            "rates": {
+                "start_utc": start.isoformat(),
+                "deltas_in_minutes": [15] * 11,
+                "values": [0.30 + 0.01 * i for i in range(12)],
+            }
+        },
+    )
+    coordinator = await _setup(
+        hass, _entry(_zone(), price_entity="sensor.evcc_forecast_planner")
+    )
+    cov = coordinator.data["vt"].price_coverage_hours
+    # 12 points, 15 min apart, first one an hour ago -> last one ~1.75 h ahead.
+    assert cov is not None and 1.5 <= cov <= 2.0
+    rec = [s for s in hass.states.async_all("sensor") if "recommended" in s.entity_id]
+    assert rec[0].attributes["price_coverage_hours"] == cov
