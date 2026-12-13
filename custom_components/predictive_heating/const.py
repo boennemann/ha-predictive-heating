@@ -45,7 +45,7 @@ CONF_VENTILATION_SENSOR = "ventilation_sensor"
 CONF_FLOW_TEMP_SENSOR = "flow_temp_sensor"
 CONF_FLOW_TEMP_REFERENCE_DELTA = "flow_temp_reference_delta"
 
-DEFAULT_SOLAR_SCALE_W = 1000.0
+DEFAULT_SOLAR_SCALE_W = 10000.0
 DEFAULT_SETPOINT_LOOKAHEAD_MINUTES = 60
 DEFAULT_FLOW_TEMP_REFERENCE_DELTA = 10.0
 # Upper bound of the heat input for zones with a measured duty (0..1).

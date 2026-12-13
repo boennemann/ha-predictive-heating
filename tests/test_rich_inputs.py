@@ -276,6 +276,7 @@ async def test_matching_signature_keeps_model_and_buffer(
     zone = _zone(**RICH_ZONE)
     sig = ZoneInputs(
         solar_entities=("sensor.pv_se",),
+        solar_scale=1000.0,
         heat_entity="climate.vt",
         heat_attribute="power_percent",
     ).signature
@@ -329,6 +330,7 @@ async def test_old_seven_column_buffer_loads_with_flow_enabled(
     zone = _zone(**RICH_ZONE)
     flow_zone = ZoneInputs(
         solar_entities=("sensor.pv_se",),
+        solar_scale=1000.0,
         heat_entity="climate.vt",
         heat_attribute="power_percent",
         flow_sensor="sensor.flow",
@@ -357,6 +359,7 @@ async def test_flow_curve_is_fitted_and_exposed(
         rows.append([20.0, t_out, 0.0, 0.7 * (flow - 20.0) / 10.0, 20.0, i % 24, None, flow])
     sig = ZoneInputs(
         solar_entities=("sensor.pv_se",),
+        solar_scale=1000.0,
         heat_entity="climate.vt",
         heat_attribute="power_percent",
         flow_sensor="sensor.flow",

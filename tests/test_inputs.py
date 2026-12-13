@@ -107,11 +107,41 @@ def test_solar_forecast_clips_and_handles_missing_series():
     assert out[0] == pytest.approx(0.25)
 
 
-def test_solar_now_sums_and_ignores_unavailable():
-    states = [_state("400"), _state("unavailable"), _state("200"), None]
+def test_solar_now_needs_every_entity_to_read():
+    states = [_state("400"), _state("200")]
     assert inputs.solar_now(states, 1000.0) == pytest.approx(0.6)
+    # A partial roof must not enter a learning sample.
+    assert inputs.solar_now([_state("400"), _state("unavailable")], 1000.0) is None
+    assert inputs.solar_now([_state("400"), None], 1000.0) is None
     assert inputs.solar_now([_state("unknown")], 1000.0) is None
-    assert inputs.solar_now([_state("9000")], 1000.0) == inputs.SOL_MAX
+    assert inputs.solar_now([_state("90000")], 1000.0) == inputs.SOL_MAX
+
+
+def test_solar_now_uses_each_entitys_own_series_at_now():
+    # State says 9999 (e.g. Solcast's daily kWh); the series is what counts.
+    series = _pvnode_series(T0 - timedelta(hours=1), 16, lambda k: 100.0 * k)
+    st = _state("9999", {"forecast": series})
+    # T0 is 4 points (= 400 W) after the first point.
+    assert inputs.solar_now([st], 1000.0, now=T0) == pytest.approx(0.4)
+    # Between two points: linear.
+    mid = T0 + timedelta(minutes=7.5)
+    assert inputs.solar_now([st], 1000.0, now=mid) == pytest.approx(0.45)
+    # Outside the series: the entity's numeric state is the fallback.
+    assert inputs.solar_now([st], 100000.0, now=T0 + timedelta(days=2)) == pytest.approx(0.09999)
+    # Two roofs: each at its own series, summed.
+    other = _state("0", {"forecast": _pvnode_series(T0 - timedelta(hours=1), 16, lambda k: 50.0)})
+    assert inputs.solar_now([st, other], 1000.0, now=T0) == pytest.approx(0.45)
+
+
+def test_solar_clipping_is_reported():
+    st = _state("6000", {"forecast": _pvnode_series(T0, 8, lambda k: 6000.0)})
+    val, clipped = inputs.solar_now_ex([st], 1000.0, now=T0)
+    assert val == inputs.SOL_MAX and clipped
+    fc, fc_clipped = inputs.solar_forecast_ex([st], _grid(2), 1000.0)
+    assert fc.max() == inputs.SOL_MAX and fc_clipped
+    val, clipped = inputs.solar_now_ex([st], 10000.0, now=T0)
+    assert val == pytest.approx(0.6) and not clipped
+    assert inputs.ZoneInputs().solar_scale == 10000.0
 
 
 def test_solar_scale_is_applied_consistently_now_and_forecast():

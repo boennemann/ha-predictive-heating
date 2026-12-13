@@ -16,6 +16,8 @@ import numpy as np
 
 from homeassistant.util import dt as dt_util
 
+from .const import DEFAULT_SOLAR_SCALE_W
+
 # Attribute names that commonly carry a timestamped forecast list.
 SERIES_ATTRIBUTES = ("forecast", "detailedForecast")
 # Keys that identify the time of one point, in order of preference.
@@ -122,17 +124,20 @@ def interp_hold_zero(
     return np.interp(gx, xs[order], ys[order], left=0.0, right=0.0).astype(float)
 
 
-def solar_forecast(
+def solar_forecast_ex(
     states: Iterable,
     grid: Sequence[datetime],
     scale: float,
     value_key: str | None = None,
-) -> np.ndarray | None:
+) -> tuple[np.ndarray | None, bool]:
     """Sum of every entity's forecast series on ``grid``, divided by ``scale``.
 
-    Returns ``None`` when no entity provides any parsable series (the caller
-    then falls back to the weather proxy). If at least one does, entities or
-    time ranges without data contribute 0 -- the series ends at night.
+    Returns ``(series, clipped)``. ``series`` is ``None`` when no entity
+    provides any parsable series (the caller then falls back to the weather
+    proxy). If at least one does, entities or time ranges without data
+    contribute 0 -- the series ends at night. ``clipped`` is True when the
+    unclipped value exceeded :data:`SOL_MAX` anywhere on the grid, which means
+    ``scale`` is too small for the installation.
     """
     total = np.zeros(len(grid), dtype=float)
     found = False
@@ -145,30 +150,76 @@ def solar_forecast(
         found = True
         total += interp_hold_zero(times, values, grid)
     if not found:
-        return None
-    return np.clip(total / _safe_scale(scale), SOL_MIN, SOL_MAX)
+        return None, False
+    raw = total / _safe_scale(scale)
+    return np.clip(raw, SOL_MIN, SOL_MAX), bool(len(raw) and raw.max() > SOL_MAX)
+
+
+def solar_forecast(
+    states: Iterable,
+    grid: Sequence[datetime],
+    scale: float,
+    value_key: str | None = None,
+) -> np.ndarray | None:
+    """:func:`solar_forecast_ex` without the clipping flag."""
+    return solar_forecast_ex(states, grid, scale, value_key)[0]
 
 
 def _safe_scale(scale) -> float:
     value = _to_float(scale)
-    return value if value and value > 0 else 1000.0
+    return value if value and value > 0 else DEFAULT_SOLAR_SCALE_W
 
 
-def solar_now(states: Iterable, scale: float) -> float | None:
-    """Sum of the entities' current numeric states / ``scale`` (None if none)."""
-    total = 0.0
-    found = False
-    for state in states:
-        if state is None:
-            continue
-        value = _to_float(state.state)
-        if value is None:
-            continue
-        total += value
-        found = True
-    if not found:
+def _series_value_at(state, when: datetime, value_key: str | None) -> float | None:
+    """One entity's own forecast series evaluated at ``when``.
+
+    ``None`` when the entity has no series or ``when`` lies outside it.
+    """
+    times, values = parse_forecast_series(state.attributes, value_key)
+    if not times or when < min(times) or when > max(times):
         return None
-    return float(np.clip(total / _safe_scale(scale), SOL_MIN, SOL_MAX))
+    return float(interp_hold_zero(times, values, [when])[0])
+
+
+def solar_now_ex(
+    states: Iterable,
+    scale: float,
+    now: datetime | None = None,
+    value_key: str | None = None,
+) -> tuple[float | None, bool]:
+    """Current solar input ``(value, clipped)``; value is None unless every entity reads.
+
+    Each entity contributes its own forecast series interpolated at ``now`` --
+    the same source and time base as the forecast, so learning and prediction
+    agree. Only an entity without a usable series falls back to its numeric
+    state. If any configured entity can be read neither way the whole reading is
+    ``None``: a partial sum would drop part of the roof out of the learning
+    sample (the caller skips the sample).
+    """
+    now = now or dt_util.now()
+    total = 0.0
+    count = 0
+    for state in states:
+        count += 1
+        if state is None:
+            return None, False
+        value = _series_value_at(state, now, value_key)
+        if value is None:
+            value = _to_float(state.state)
+        if value is None:
+            return None, False
+        total += value
+    if not count:
+        return None, False
+    raw = total / _safe_scale(scale)
+    return float(np.clip(raw, SOL_MIN, SOL_MAX)), bool(raw > SOL_MAX)
+
+
+def solar_now(
+    states: Iterable, scale: float, now: datetime | None = None
+) -> float | None:
+    """:func:`solar_now_ex` without the clipping flag."""
+    return solar_now_ex(states, scale, now)[0]
 
 
 # ---------------------------------------------------------------- heat input
@@ -391,7 +442,7 @@ class ZoneInputs:
     """Rich-input configuration of one zone (all optional)."""
 
     solar_entities: tuple[str, ...] = ()
-    solar_scale: float = 1000.0
+    solar_scale: float = DEFAULT_SOLAR_SCALE_W
     irradiance_sensor: str | None = None
     heat_entity: str | None = None
     heat_attribute: str | None = None

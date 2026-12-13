@@ -282,8 +282,10 @@ async def _bootstrap_zone(hass: HomeAssistant, coordinator, cfg: dict, days: int
             u = RCModel3R2C.heat_demand(setpoint[k], indoor[k])
         t_out = outdoor[k] if outdoor[k] is not None else 8.0
         if zi.solar_entities:
-            values = [s[k] for s in solar_series if s[k] is not None]
-            if not values:
+            # Same rule as the live path: every configured entity must have a
+            # value, otherwise part of the roof is missing from this sample.
+            values = [s[k] for s in solar_series]
+            if len(values) < len(zi.solar_entities) or any(v is None for v in values):
                 continue
             sol = max(
                 inputs.SOL_MIN,

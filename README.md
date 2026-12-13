@@ -112,7 +112,13 @@ power and whose `forecast` (or `detailedForecast`) attribute is a list of timest
 points, e.g. PVnode (`{"datetime", "watts"}`), Solcast (`{"period_start", "pv_estimate"}`),
 forecast.solar. Time key: `datetime|period_start|start|time`; value: first numeric
 non-time key. Several roofs are summed; `sol = sum / solar_scale_w`, clipped to 0..2
-(use `1` as scale for kW sensors). Past points are used as interpolation anchors.
+(default scale 10000 W; use `1` for kW sensors; the `sol_clipped` diagnostic turns true
+when the clip bites, i.e. the scale is too small). Past points are used as interpolation
+anchors. The *current* value of every entity is read from its own forecast series at
+"now" (its state only if it has no series), so learning and forecast share one source.
+**Use the `forecast` attribute only: Solcast's sensor state is a daily kWh total, not a
+power.** If any configured entity cannot be read, that cycle's learning sample is skipped
+(the forecast still uses the entities that are available).
 Beyond the end of a series the forecast is 0 (night). If none of the entities has a
 parsable series the weather proxy is used for the forecast.
 Precedence: solar entities > irradiance sensor > weather proxy, for the current

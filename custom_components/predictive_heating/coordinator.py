@@ -163,6 +163,7 @@ class ZoneResult:
     sol_now: float | None = None
     u_now: float | None = None
     sol_forecast: list[float] = field(default_factory=list)
+    sol_clipped: bool = False
     flow_curve_a: float | None = None
     flow_curve_b: float | None = None
     flow_curve_n: int | None = None
@@ -370,12 +371,14 @@ class PredictiveHeatingCoordinator(DataUpdateCoordinator):
 
     def _current_outdoor_solar(
         self, cfg: dict, zi: inputs.ZoneInputs | None = None
-    ) -> tuple[float, float | None]:
-        """Current outdoor temperature and solar input.
+    ) -> tuple[float, float | None, bool]:
+        """Current outdoor temperature, solar input and whether sol was clipped.
 
         Solar precedence: solar forecast entities > irradiance sensor > weather
-        proxy. With solar entities configured but none readable, ``sol`` is
-        None so the caller skips the learning sample instead of mixing units.
+        proxy. With solar entities configured, each entity's own forecast series
+        at "now" is used (state only for entities without a series); if any
+        entity cannot be read, ``sol`` is None so the caller skips the learning
+        sample instead of learning from a partial roof.
         """
         weather = self._global(CONF_WEATHER_ENTITY)
         t_out = 10.0
@@ -408,11 +411,18 @@ class PredictiveHeatingCoordinator(DataUpdateCoordinator):
                     sol = max(0.0, min(1.0, float(istate.state) / 1000.0))
                 except (TypeError, ValueError):
                     pass
+        clipped = False
         if zi is not None and zi.solar_entities:
-            sol = inputs.solar_now(
+            sol, clipped = inputs.solar_now_ex(
                 [self.hass.states.get(e) for e in zi.solar_entities], zi.solar_scale
             )
-        return t_out, sol
+            if sol is None:
+                _LOGGER.debug(
+                    "Zone %s: a solar forecast entity is unreadable; "
+                    "skipping this learning sample",
+                    cfg.get(CONF_ZONE_ID),
+                )
+        return t_out, sol, clipped
 
     def _read_optional_temp(self, entity_id: str | None) -> float | None:
         """Read a plausible temperature from an optional sensor, else None."""
@@ -515,7 +525,7 @@ class PredictiveHeatingCoordinator(DataUpdateCoordinator):
             indoor = None
         current_setpoint = climate_io.read_setpoint(self.hass, climate_entity)
         zi = self.zone_inputs(cfg)
-        t_out_now, sol_now = self._current_outdoor_solar(cfg, zi)
+        t_out_now, sol_now, sol_clipped = self._current_outdoor_solar(cfg, zi)
         vent_now = self._read_optional_temp(self._global(CONF_VENTILATION_SENSOR))
         now = dt_util.utcnow()
 
@@ -723,11 +733,12 @@ class PredictiveHeatingCoordinator(DataUpdateCoordinator):
                 dt_util.now() + timedelta(minutes=step_min * k)
                 for k in range(len(t_out_fc))
             ]
-            series = inputs.solar_forecast(
+            series, fc_clipped = inputs.solar_forecast_ex(
                 [self.hass.states.get(e) for e in zi.solar_entities],
                 grid,
                 zi.solar_scale,
             )
+            result.sol_clipped = bool(sol_clipped or fc_clipped)
             if series is not None:
                 sol_zone = series
             else:
