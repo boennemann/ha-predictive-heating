@@ -176,7 +176,12 @@ def _extract_price_points(state) -> tuple[list[datetime], list[float]]:
         for item in series:
             if not isinstance(item, dict):
                 continue
-            start = item.get("start") or item.get("hour") or item.get("time")
+            start = (
+                item.get("start")
+                or item.get("hour")
+                or item.get("time")
+                or item.get("datetime")
+            )
             value = item.get("value")
             if value is None:
                 value = item.get("price")

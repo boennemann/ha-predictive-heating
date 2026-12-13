@@ -53,7 +53,7 @@ def solve(
     comfort_max: float,
     w_comfort: float,
     w_energy: float,
-    u_max: float = 6.0,
+    u_max: float | np.ndarray = 6.0,
     iterations: int = 400,
     start_hour: int = 0,
     vent: np.ndarray | None = None,
@@ -63,6 +63,8 @@ def solve(
     ``start_hour`` is the UTC hour of day for the first forecast step (used
     by the model's time-varying bias schedule). ``vent`` is an optional
     ventilation supply-temperature trajectory; None disables the term.
+    ``u_max`` is either a scalar or a per-step array (shorter arrays are
+    padded with their last value, longer ones truncated).
     """
     t_out = np.asarray(t_out, dtype=float)
     sol = np.asarray(sol, dtype=float)
@@ -92,6 +94,17 @@ def solve(
     lr = 1.0 / lipschitz
 
     u = np.zeros(n, dtype=float)
+    u_hi = np.asarray(u_max, dtype=float)
+    if u_hi.ndim == 0:
+        u_hi = float(u_hi)
+    else:
+        u_hi = np.maximum(u_hi.ravel(), 0.0)
+        if len(u_hi) == 0:
+            u_hi = 0.0
+        elif len(u_hi) < n:
+            u_hi = np.concatenate([u_hi, np.full(n - len(u_hi), u_hi[-1])])
+        else:
+            u_hi = u_hi[:n]
 
     def objective(u_vec: np.ndarray) -> float:
         t = t_free + g @ u_vec
@@ -113,7 +126,7 @@ def solve(
         grad_hot = 2.0 * w_hot * (g.T @ hot)
         grad_energy = w_energy * price
         grad = grad_track + grad_cold + grad_hot + grad_energy
-        u = np.clip(u - lr * grad, 0.0, u_max)
+        u = np.clip(u - lr * grad, 0.0, u_hi)
 
     temperature = t_free + g @ u
     free_float = t_free
