@@ -102,3 +102,66 @@ async def test_buffer_fills_for_any_step_update_combination(
         if core.buffer:
             break
     assert core.buffer, f"buffer never filled for step={step} update={interval}"
+
+
+# --------------------------------------------- 5: bootstrap solar w/o history series
+def _hist_raw(h_range=48, pv_attrs=None, pv_state="9999"):
+    from datetime import timedelta as td
+
+    from homeassistant.core import State
+    from homeassistant.util import dt as dt_util
+
+    start = dt_util.utcnow() - td(days=2)
+
+    def mk(entity, state, attrs, h):
+        ts = start + td(hours=h)
+        return State(entity, state, attrs, last_changed=ts, last_updated=ts)
+
+    return {
+        "climate.vt": [
+            mk("climate.vt", "heat",
+               {"current_temperature": 20.0 + 0.5 * np.sin(h / 4.0), "temperature": 21.0,
+                "power_percent": 50.0}, h)
+            for h in range(h_range)
+        ],
+        "sensor.pv_se": [mk("sensor.pv_se", pv_state, pv_attrs or {}, h) for h in range(h_range)],
+    }
+
+
+async def _run_bootstrap(hass, coordinator, raw):
+    from unittest.mock import patch
+
+    from custom_components.predictive_heating import services
+
+    class _Instance:
+        async def async_add_executor_job(self, fn, *args):
+            return raw
+
+    with patch("homeassistant.components.recorder.get_instance", return_value=_Instance()):
+        await services._bootstrap_zone(hass, coordinator, coordinator._zone_configs()[0], 2)
+    return coordinator._zones["vt"]
+
+
+async def test_bootstrap_skips_rows_when_a_series_entity_has_no_series_in_history(
+    recorder_mock, enable_custom_integrations, hass: HomeAssistant
+):
+    # Live: Solcast-like sensor with a forecast series (state = daily total).
+    _set_states(hass)
+    coordinator = await _setup(hass, _entry(_zone(**RICH_ZONE)))
+    core = coordinator._zones["vt"]
+    core.buffer.clear()
+    await _run_bootstrap(hass, coordinator, _hist_raw())  # history: state only
+    assert not core.buffer  # no row may carry the daily total as "power"
+
+
+async def test_bootstrap_falls_back_to_state_for_entities_without_a_live_series(
+    recorder_mock, enable_custom_integrations, hass: HomeAssistant
+):
+    _set_states(hass)
+    hass.states.async_set("sensor.pv_se", "500")  # plain power sensor, no series
+    coordinator = await _setup(hass, _entry(_zone(**RICH_ZONE)))
+    core = coordinator._zones["vt"]
+    core.buffer.clear()
+    await _run_bootstrap(hass, coordinator, _hist_raw(pv_state="200"))
+    assert core.buffer
+    assert {row[2] for row in core.buffer} == {0.2}  # 200 / scale 1000

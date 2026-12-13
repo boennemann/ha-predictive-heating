@@ -92,9 +92,15 @@ def _resample(pairs, grid):
     return out
 
 
-def _solar_resample(states, grid):
+def _solar_resample(states, grid, require_series: bool = False):
     """Each grid time takes the latest state at or before it and evaluates its
-    forecast series at that time (same rule as the live ``solar_now_ex``)."""
+    forecast series at that time (same rule as the live ``solar_now_ex``).
+
+    ``require_series``: the entity has a forecast series live, so its *state*
+    is not a usable power value (Solcast: a daily kWh total) -- a history state
+    without a series (the recorder may exclude the attribute) yields ``None``
+    instead of falling back to the state.
+    """
     out = []
     idx = 0
     last = None
@@ -102,7 +108,12 @@ def _solar_resample(states, grid):
         while idx < len(states) and _stamp(states[idx]) <= t:
             last = states[idx]
             idx += 1
-        out.append(None if last is None else inputs.solar_value_at(last, t))
+        if last is None:
+            out.append(None)
+        elif require_series:
+            out.append(inputs._series_value_at(last, t, None))
+        else:
+            out.append(inputs.solar_value_at(last, t))
     return out
 
 
@@ -228,10 +239,25 @@ async def _bootstrap_zone(hass: HomeAssistant, coordinator, cfg: dict, days: int
             if FLOW_TEMP_MIN <= value <= FLOW_TEMP_MAX:
                 flow_pairs.append((state.last_changed, value))
     solar_states = []
+    live_series = []
     for entity in zi.solar_entities:
-        states = sorted(raw.get(entity, []), key=_stamp)
-        if states:
-            solar_states.append(states)
+        solar_states.append(sorted(raw.get(entity, []), key=_stamp))
+        live = hass.states.get(entity)
+        live_series.append(
+            live is not None and bool(inputs.parse_forecast_series(live.attributes)[0])
+        )
+    missing = [
+        e
+        for e, states, has_live in zip(zi.solar_entities, solar_states, live_series)
+        if has_live and not any(inputs.parse_forecast_series(s.attributes)[0] for s in states)
+    ]
+    if missing:
+        _LOGGER.warning(
+            "Zone %s: %s publish a forecast series live but none in the recorder "
+            "history; bootstrap rows that need their solar value are skipped",
+            cfg.get(CONF_ZONE_ID),
+            ", ".join(missing),
+        )
 
     if len(indoor_pairs) < 10:
         _LOGGER.warning(
@@ -258,7 +284,10 @@ async def _bootstrap_zone(hass: HomeAssistant, coordinator, cfg: dict, days: int
 
     duty = _resample(duty_pairs, grid) if duty_pairs else [None] * n
     flow = _resample(flow_pairs, grid) if flow_pairs else [None] * n
-    solar_series = [_solar_resample(states, grid) for states in solar_states]
+    solar_series = [
+        _solar_resample(states, grid, require_series=has_live)
+        for states, has_live in zip(solar_states, live_series)
+    ]
     # A sensor-type heat input takes the operating mode from the climate history.
     mode = (
         _resample(mode_pairs, grid)

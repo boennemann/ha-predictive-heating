@@ -119,6 +119,12 @@ anchors. The *current* value of every entity is read from its own forecast serie
 **Use the `forecast` attribute only: Solcast's sensor state is a daily kWh total, not a
 power.** If any configured entity cannot be read, that cycle's learning sample is skipped
 (the forecast still uses the entities that are available).
+**`train_now` / history bootstrap:** an entity that publishes a series live must also
+have it in the recorder history. Solcast, for instance, keeps `detailedForecast` out of
+the recorder; its history states then only carry the daily kWh total, which is not a
+power. Bootstrap rows that need such an entity are skipped (and a warning names the
+entity) rather than filled with that total; learning then continues live. Entities
+without any series (plain power sensors) still use their numeric state.
 Beyond the end of a series the forecast is 0 (night). If none of the entities has a
 parsable series the weather proxy is used for the forecast.
 Precedence: solar entities > irradiance sensor > weather proxy, for the current

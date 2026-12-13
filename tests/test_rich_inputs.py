@@ -406,7 +406,22 @@ async def test_bootstrap_uses_rich_input_histories(
             )
             for h in range(48)
         ],
-        "sensor.pv_se": [mk("sensor.pv_se", str(200.0 * (h % 24 > 8)), {}, h) for h in range(48)],
+        "sensor.pv_se": [
+            mk(
+                "sensor.pv_se",
+                "9999",  # a daily-total-like state: must not be used as power
+                {
+                    "forecast": [
+                        {"datetime": (start + timedelta(hours=h - 1)).isoformat(),
+                         "watts": 200.0 * (h % 24 > 8)},
+                        {"datetime": (start + timedelta(hours=h + 2)).isoformat(),
+                         "watts": 200.0 * (h % 24 > 8)},
+                    ]
+                },
+                h,
+            )
+            for h in range(48)
+        ],
         "sensor.flow": [mk("sensor.flow", "36", {}, h) for h in range(48)],
     }
 
