@@ -88,5 +88,6 @@ def test_bulky_diagnostics_are_not_recorded():
     from custom_components.predictive_heating.sensor import ZoneSensor
 
     assert "sol_forecast" in ZoneSensor._unrecorded_attributes
+    assert "forecast" in ZoneSensor._unrecorded_attributes
     # Small scalar diagnostics stay in the history.
     assert "sol_clipped" not in ZoneSensor._unrecorded_attributes

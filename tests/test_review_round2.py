@@ -69,3 +69,33 @@ def test_heating_flag_has_hysteresis() -> None:
     assert inputs.is_heating_plan(0.20, 1.0, previous=False)
     assert inputs.is_heating_plan(0.10, 1.0, previous=True)
     assert not inputs.is_heating_plan(0.04, 1.0, previous=True)
+
+
+# ------------------------------------------------------------------ M3 / L6
+def test_solar_resample_evaluates_each_states_series_at_its_time() -> None:
+    from datetime import datetime, timedelta, timezone
+
+    from homeassistant.core import State
+
+    from custom_components.predictive_heating.services import _solar_resample
+
+    t0 = datetime(2026, 6, 1, 0, 0, tzinfo=timezone.utc)
+
+    def series(offset_h: float) -> list[dict]:
+        return [
+            {"datetime": (t0 + timedelta(hours=offset_h + h)).isoformat(), "watts": 100.0 * h}
+            for h in range(0, 6)
+        ]
+
+    # State recorded at t0 with a forecast ramp 0..500 W over 5 h; its state
+    # string ("9999") is the *current* value and must not be used inside the series.
+    st = State("sensor.pv", "9999", {"forecast": series(0)},
+               last_changed=t0, last_updated=t0)
+    grid = [t0 + timedelta(hours=h) for h in range(4)]
+    out = _solar_resample([st], grid)
+    assert out == pytest.approx([0.0, 100.0, 200.0, 300.0])
+    # Before the first state there is no value.
+    assert _solar_resample([st], [t0 - timedelta(hours=1)]) == [None]
+    # No series: the state value is the fallback.
+    plain = State("sensor.pv", "42", {}, last_changed=t0, last_updated=t0)
+    assert _solar_resample([plain], grid[:1]) == [42.0]

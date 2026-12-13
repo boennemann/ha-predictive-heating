@@ -66,7 +66,6 @@ from .const import (
     DUTY_U_MAX,
     FIT_RMSE_AUTONOMY_THRESHOLD,
     FLOW_CURVE_MIN_DUTY,
-    FLOW_MAX_AGE_MIN,
     FLOW_CURVE_MIN_POINTS,
     KH_PRIOR_LEGACY,
     FLOW_TEMP_MAX,
@@ -195,8 +194,6 @@ class _ZoneCore:
     tw: float = 0.0
     last_buffer_obs: dict | None = None
     flow_curve: tuple[float, float, int] | None = None
-    last_flow: float | None = None
-    last_flow_time: object | None = None
     flow_unavailable_since: object | None = None
     sp_hysteresis: inputs.SetpointHysteresis = field(
         default_factory=inputs.SetpointHysteresis
@@ -547,8 +544,6 @@ class PredictiveHeatingCoordinator(DataUpdateCoordinator):
         if zi.flow_on:
             flow_now = self._read_flow(zi.flow_sensor)
             if flow_now is not None:
-                core.last_flow = flow_now
-                core.last_flow_time = now
                 core.flow_unavailable_since = None
             elif core.flow_unavailable_since is None:
                 core.flow_unavailable_since = now
@@ -594,14 +589,13 @@ class PredictiveHeatingCoordinator(DataUpdateCoordinator):
         disturbance = in_hold
         step_min = self._global(CONF_STEP_MINUTES, DEFAULT_STEP_MINUTES)
         # An observation older than this (skipped cycles in between) no longer
-        # describes the state one step ago: never pair it with the current one.
+        # describes the state one update ago: never pair it with the current one.
         max_gap = timedelta(
             minutes=STALE_OBS_FACTOR
-            * max(
-                step_min,
-                self._global(CONF_UPDATE_INTERVAL, DEFAULT_UPDATE_INTERVAL),
-            )
+            * self._global(CONF_UPDATE_INTERVAL, DEFAULT_UPDATE_INTERVAL)
         )
+        # Buffer rows span one model step: a start older than 1.5 steps is stale.
+        buffer_max_gap = timedelta(minutes=STALE_OBS_FACTOR * step_min)
         prev_obs = core.last_obs
         if (
             prev_obs is not None
@@ -642,7 +636,7 @@ class PredictiveHeatingCoordinator(DataUpdateCoordinator):
         # ---- Step-spaced buffering for the stable batch fit ------------------
         if sample_ok:
             lb = core.last_buffer_obs
-            if lb is not None and now - lb["time"] > max_gap:
+            if lb is not None and now - lb["time"] > buffer_max_gap:
                 # Stale start of a transition (skipped cycles in between).
                 core.last_buffer_obs = lb = None
             elapsed_ok = (
@@ -802,17 +796,9 @@ class PredictiveHeatingCoordinator(DataUpdateCoordinator):
             if zi.flow_on and core.flow_curve is not None:
                 # Only a fitted heating curve is trusted to bound the input; the
                 # lift is measured against comfort_max (the warmest room the
-                # plan may ask for), not the target.
-                flow_ref = flow_now
-                if flow_ref is None and core.last_flow_time is not None and (
-                    now - core.last_flow_time
-                ) <= timedelta(minutes=FLOW_MAX_AGE_MIN):
-                    flow_ref = core.last_flow
-                flow_pred = inputs.predict_flow(
-                    core.flow_curve,
-                    flow_ref if flow_ref is not None else 0.0,
-                    t_out_fc,
-                )
+                # plan may ask for), not the target. With a curve the forecast
+                # depends on the outdoor temperature only.
+                flow_pred = inputs.predict_flow(core.flow_curve, 0.0, t_out_fc)
                 solve_kwargs["u_max"] = inputs.flow_u_max(
                     flow_pred, comfort_max, zi.flow_ref_delta
                 )

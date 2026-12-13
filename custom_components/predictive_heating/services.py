@@ -92,6 +92,20 @@ def _resample(pairs, grid):
     return out
 
 
+def _solar_resample(states, grid):
+    """Each grid time takes the latest state at or before it and evaluates its
+    forecast series at that time (same rule as the live ``solar_now_ex``)."""
+    out = []
+    idx = 0
+    last = None
+    for t in grid:
+        while idx < len(states) and _stamp(states[idx]) <= t:
+            last = states[idx]
+            idx += 1
+        out.append(None if last is None else inputs.solar_value_at(last, t))
+    return out
+
+
 async def _bootstrap_zone(hass: HomeAssistant, coordinator, cfg: dict, days: int) -> None:
     from homeassistant.components.recorder import get_instance, history
 
@@ -213,16 +227,11 @@ async def _bootstrap_zone(hass: HomeAssistant, coordinator, cfg: dict, days: int
                 continue
             if FLOW_TEMP_MIN <= value <= FLOW_TEMP_MAX:
                 flow_pairs.append((state.last_changed, value))
-    solar_pairs = []
+    solar_states = []
     for entity in zi.solar_entities:
-        pairs = []
-        for state in raw.get(entity, []):
-            try:
-                pairs.append((state.last_changed, float(state.state)))
-            except (TypeError, ValueError):
-                continue
-        if pairs:
-            solar_pairs.append(pairs)
+        states = sorted(raw.get(entity, []), key=_stamp)
+        if states:
+            solar_states.append(states)
 
     if len(indoor_pairs) < 10:
         _LOGGER.warning(
@@ -249,7 +258,7 @@ async def _bootstrap_zone(hass: HomeAssistant, coordinator, cfg: dict, days: int
 
     duty = _resample(duty_pairs, grid) if duty_pairs else [None] * n
     flow = _resample(flow_pairs, grid) if flow_pairs else [None] * n
-    solar_series = [_resample(pairs, grid) for pairs in solar_pairs]
+    solar_series = [_solar_resample(states, grid) for states in solar_states]
     # A sensor-type heat input takes the operating mode from the climate history.
     mode = (
         _resample(mode_pairs, grid)

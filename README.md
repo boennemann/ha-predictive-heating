@@ -112,7 +112,7 @@ power and whose `forecast` (or `detailedForecast`) attribute is a list of timest
 points, e.g. PVnode (`{"datetime", "watts"}`), Solcast (`{"period_start", "pv_estimate"}`),
 forecast.solar. Time key: `datetime|period_start|start|time`; value: first numeric
 non-time key. Several roofs are summed; `sol = sum / solar_scale_w`, clipped to 0..2
-(default scale 10000 W; use `1` for kW sensors; the `sol_clipped` diagnostic turns true
+(default scale 10000 W; use `10` for kW sensors; the `sol_clipped` diagnostic turns true
 when the clip bites, i.e. the scale is too small). Past points are used as interpolation
 anchors. The *current* value of every entity is read from its own forecast series at
 "now" (its state only if it has no series), so learning and forecast share one source.
@@ -132,7 +132,7 @@ solar entities are configured but unreadable, that cycle's learning sample is sk
 fixed scale per attribute: `power_percent` is 0..100, `on_percent` is 0..1 (so
 `power_percent: 1.0` is 1 %, not 100 %). A sensor with unit `%` is percent; other
 attributes/unit-less sensors are guessed (values above 1 are percent). Climate entities
-without an attribute use `on_percent`, then `power_percent`. The duty only counts while
+without an attribute use `power_percent` (the applied value), then `on_percent`. The duty only counts while
 the zone is heating (`hvac_mode` heat/auto/heat_cool and `hvac_action` not cooling; a
 sensor takes the mode from the zone's climate entity), otherwise it is 0, so Versatile
 Thermostat in `ac_mode` does not teach the model cooling as heating. The duty replaces

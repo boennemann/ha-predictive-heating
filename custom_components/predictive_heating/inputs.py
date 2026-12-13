@@ -23,7 +23,7 @@ SERIES_ATTRIBUTES = ("forecast", "detailedForecast")
 # Keys that identify the time of one point, in order of preference.
 TIME_KEYS = ("datetime", "period_start", "start", "time")
 # Attributes a climate entity (e.g. Versatile Thermostat) may expose its duty in.
-CLIMATE_DUTY_ATTRIBUTES = ("on_percent", "power_percent")
+CLIMATE_DUTY_ATTRIBUTES = ("power_percent", "on_percent")
 # Divisor that turns each known duty attribute into 0..1.
 DUTY_ATTRIBUTE_DIVISOR = {"power_percent": 100.0, "on_percent": 1.0}
 
@@ -181,6 +181,12 @@ def _series_value_at(state, when: datetime, value_key: str | None) -> float | No
     return float(interp_hold_zero(times, values, [when])[0])
 
 
+def solar_value_at(state, when: datetime, value_key: str | None = None) -> float | None:
+    """One entity's raw solar value at ``when``: its series, else its state."""
+    value = _series_value_at(state, when, value_key)
+    return _to_float(state.state) if value is None else value
+
+
 def solar_now_ex(
     states: Iterable,
     scale: float,
@@ -251,7 +257,7 @@ def read_duty(state, attribute: str | None = None) -> float | None:
     is 0..100 and ``on_percent`` is 0..1, so a value of 0.5 means 0.5 % resp.
     50 %. Other attributes fall back to the unit-less heuristic of
     :func:`normalise_duty`. A climate entity without an explicit attribute
-    prefers ``on_percent``.
+    prefers ``power_percent`` (the applied value per the VT docs), then ``on_percent``.
     """
     if state is None:
         return None

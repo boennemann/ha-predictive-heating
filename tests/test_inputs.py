@@ -206,11 +206,11 @@ def test_on_percent_attribute_is_always_a_ratio(on_percent):
     assert inputs.read_duty(climate) == pytest.approx(on_percent)
 
 
-def test_climate_prefers_on_percent_over_power_percent():
+def test_climate_prefers_power_percent_over_on_percent():
     climate = _state(
         "heat", {"power_percent": 30.0, "on_percent": 0.6}, entity_id="climate.vt"
     )
-    assert inputs.read_duty(climate) == pytest.approx(0.6)
+    assert inputs.read_duty(climate) == pytest.approx(0.3)
 
 
 def test_duty_counts_only_while_heating():

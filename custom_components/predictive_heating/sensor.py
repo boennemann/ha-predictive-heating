@@ -128,7 +128,7 @@ class ZoneSensor(PredictiveZoneEntity, SensorEntity):
 
     # Bulky per-cycle diagnostics: useful live, pointless (and heavy) in the
     # recorder database.
-    _unrecorded_attributes = frozenset({"sol_forecast"})
+    _unrecorded_attributes = frozenset({"sol_forecast", "forecast"})
 
     def __init__(self, coordinator, zone_id, name, description) -> None:
         super().__init__(coordinator, zone_id, name)
