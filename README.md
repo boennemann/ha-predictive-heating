@@ -153,10 +153,17 @@ reduction" sensor is not computed for these zones (a duty is not a temperature o
 ### Flow temperature (global; affects zones with measured heat input)
 `flow_temp_sensor` + `flow_temp_reference_delta` (K, default 10). The effective input is
 `duty * max(0, T_flow - T_indoor) / ref`. A heating curve `T_flow = a + b * T_out` is fitted
-from buffered samples with duty > 0.2 (needs >= 24 points and `b < 0`, otherwise the
-current flow temperature is used as a constant) and bounds the MPC per step:
-`u_max_k = max(0, T_flow_k - comfort_target) / ref`. The fitted `flow_curve_a/b/n` are
+from buffered samples with duty > 0.2 (needs >= 24 points and `b < 0`). Until a curve is
+fitted the MPC bound stays `u_max = 1`; afterwards it is bounded per step:
+`u_max_k = max(0.25, (T_flow_k - comfort_max) / ref)` (lift against the *maximum* comfort
+temperature, floored so the bound never collapses to zero). A stored flow reading older
+than 30 min is ignored. The fitted `flow_curve_a/b/n` are
 attributes of the *Model fit RMSE* sensor.
+
+**Enable the flow sensor only when it is live.** While it is configured but unavailable,
+learning samples are skipped (falling back to the plain duty would mix two units in one
+model); the *Recommended setpoint* sensor's `flow_unavailable_since` attribute shows since
+when. If the sensor is often offline (e.g. heat pump in summer mode), leave it unconfigured.
 
 ### Price forecast shapes
 Price entities may expose lists under `raw_today`/`raw_tomorrow`/`forecast` (time key

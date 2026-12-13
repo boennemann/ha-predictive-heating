@@ -64,6 +64,7 @@ from .const import (
     DUTY_U_MAX,
     FIT_RMSE_AUTONOMY_THRESHOLD,
     FLOW_CURVE_MIN_DUTY,
+    FLOW_MAX_AGE_MIN,
     FLOW_CURVE_MIN_POINTS,
     FLOW_TEMP_MAX,
     FLOW_TEMP_MIN,
@@ -165,6 +166,7 @@ class ZoneResult:
     u_now: float | None = None
     sol_forecast: list[float] = field(default_factory=list)
     sol_clipped: bool = False
+    flow_unavailable_since: str | None = None
     flow_curve_a: float | None = None
     flow_curve_b: float | None = None
     flow_curve_n: int | None = None
@@ -542,6 +544,12 @@ class PredictiveHeatingCoordinator(DataUpdateCoordinator):
             flow_now = self._read_flow(zi.flow_sensor)
             if flow_now is not None:
                 core.last_flow = flow_now
+                core.last_flow_time = now
+                core.flow_unavailable_since = None
+            elif core.flow_unavailable_since is None:
+                core.flow_unavailable_since = now
+        else:
+            core.flow_unavailable_since = None
         u_now: float | None = None
         if indoor is not None:
             if zi.measured:
@@ -570,6 +578,11 @@ class PredictiveHeatingCoordinator(DataUpdateCoordinator):
             solar_source=zi.solar_source,
             sol_now=None if sol_now is None else round(float(sol_now), 3),
             u_now=None if u_now is None else round(float(u_now), 3),
+            flow_unavailable_since=(
+                core.flow_unavailable_since.isoformat()
+                if core.flow_unavailable_since is not None
+                else None
+            ),
         )
 
         # 1) Disturbance detection from one-step residual.
@@ -782,19 +795,23 @@ class PredictiveHeatingCoordinator(DataUpdateCoordinator):
 
         solve_kwargs: dict = {}
         if zi.measured:
-            if zi.flow_on:
-                flow_ref = core.last_flow if flow_now is None else flow_now
-                if flow_ref is None and core.flow_curve is None:
-                    solve_kwargs["u_max"] = DUTY_U_MAX
-                else:
-                    flow_pred = inputs.predict_flow(
-                        core.flow_curve,
-                        flow_ref if flow_ref is not None else 0.0,
-                        t_out_fc,
-                    )
-                    solve_kwargs["u_max"] = inputs.flow_u_max(
-                        flow_pred, comfort_target, zi.flow_ref_delta
-                    )
+            if zi.flow_on and core.flow_curve is not None:
+                # Only a fitted heating curve is trusted to bound the input; the
+                # lift is measured against comfort_max (the warmest room the
+                # plan may ask for), not the target.
+                flow_ref = flow_now
+                if flow_ref is None and core.last_flow_time is not None and (
+                    now - core.last_flow_time
+                ) <= timedelta(minutes=FLOW_MAX_AGE_MIN):
+                    flow_ref = core.last_flow
+                flow_pred = inputs.predict_flow(
+                    core.flow_curve,
+                    flow_ref if flow_ref is not None else 0.0,
+                    t_out_fc,
+                )
+                solve_kwargs["u_max"] = inputs.flow_u_max(
+                    flow_pred, comfort_max, zi.flow_ref_delta
+                )
             else:
                 solve_kwargs["u_max"] = DUTY_U_MAX
 

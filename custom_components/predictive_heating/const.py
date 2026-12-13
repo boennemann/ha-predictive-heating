@@ -53,6 +53,9 @@ DUTY_U_MAX = 1.0
 # Heating-curve fit (flow temperature vs outdoor temperature).
 FLOW_CURVE_MIN_POINTS = 24
 FLOW_CURVE_MIN_DUTY = 0.2
+# Lower bound of the flow-based input limit and maximum age of a stored flow reading.
+FLOW_U_MAX_FLOOR = 0.25
+FLOW_MAX_AGE_MIN = 30
 # Plausible flow temperature band (deg C).
 FLOW_TEMP_MIN = 0.0
 FLOW_TEMP_MAX = 95.0

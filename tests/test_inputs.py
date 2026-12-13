@@ -303,7 +303,9 @@ def test_predict_flow_and_u_max():
     assert flow.tolist() == [40.0, 30.0]
     assert inputs.predict_flow(None, 33.0, np.array([0.0, 10.0])).tolist() == [33.0, 33.0]
     u_max = inputs.flow_u_max(np.array([41.0, 21.0, 18.0]), 21.0, 10.0)
-    assert u_max.tolist() == [2.0, 0.0, 0.0]
+    assert u_max.tolist() == [2.0, 0.25, 0.25]  # floored, never all-zero
+    # The lift is measured against the value passed (comfort_max in the coordinator).
+    assert inputs.flow_u_max(np.array([31.0]), 24.0, 10.0).tolist() == [0.7]
 
 
 # ---------------------------------------------------------------- signature

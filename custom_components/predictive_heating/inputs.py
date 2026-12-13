@@ -16,7 +16,7 @@ import numpy as np
 
 from homeassistant.util import dt as dt_util
 
-from .const import DEFAULT_SOLAR_SCALE_W
+from .const import DEFAULT_SOLAR_SCALE_W, FLOW_U_MAX_FLOOR
 
 # Attribute names that commonly carry a timestamped forecast list.
 SERIES_ATTRIBUTES = ("forecast", "detailedForecast")
@@ -369,11 +369,21 @@ def predict_flow(
 
 
 def flow_u_max(
-    flow_pred: np.ndarray, comfort_target: float, ref_delta: float
+    flow_pred: np.ndarray,
+    comfort_ref: float,
+    ref_delta: float,
+    floor: float = FLOW_U_MAX_FLOOR,
 ) -> np.ndarray:
-    """Per-step upper bound of the effective input: lift above the target."""
-    lift = np.maximum(0.0, np.asarray(flow_pred, dtype=float) - comfort_target)
-    return lift / max(ref_delta, 1e-6)
+    """Per-step upper bound of the effective input: lift above ``comfort_ref``.
+
+    ``comfort_ref`` should be the highest room temperature the plan may ask for
+    (``comfort_max``): a bound measured against the target would forbid the
+    heat needed to reach it. ``floor`` keeps the bound away from zero so the
+    solver never faces an all-zero (infeasible) input range just because the
+    forecast flow temperature sits slightly low.
+    """
+    lift = np.maximum(0.0, np.asarray(flow_pred, dtype=float) - comfort_ref)
+    return np.maximum(floor, lift / max(ref_delta, 1e-6))
 
 
 # ------------------------------------------------------------------ setpoint
