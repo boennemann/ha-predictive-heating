@@ -30,6 +30,7 @@ from .const import (
     PLAUSIBLE_TEMP_MIN,
 )
 from . import inputs
+from .climate_io import setpoint_from_attributes
 from .forecast import clear_sky_index
 from .models.identification import batch_fit_auto
 from .models.rc_model_3r2c import RCModel3R2C
@@ -175,9 +176,9 @@ async def _bootstrap_zone(hass: HomeAssistant, coordinator, cfg: dict, days: int
                 cur = state.attributes.get("current_temperature")
                 if cur is not None and _plausible(float(cur)):
                     indoor_pairs.append((ts, float(cur)))
-            sp = state.attributes.get("temperature")
-            if sp is not None and _plausible(float(sp)):
-                setpoint_pairs.append((ts, float(sp)))
+            sp = setpoint_from_attributes(state.attributes)
+            if sp is not None:
+                setpoint_pairs.append((ts, sp))
         except (TypeError, ValueError):
             continue
     if temp_sensor:

@@ -13,7 +13,11 @@ from dataclasses import dataclass, field
 from datetime import datetime
 import logging
 
-from homeassistant.components.climate import ATTR_TEMPERATURE
+from homeassistant.components.climate import (
+    ATTR_TARGET_TEMP_HIGH,
+    ATTR_TARGET_TEMP_LOW,
+    ATTR_TEMPERATURE,
+)
 from homeassistant.const import ATTR_ENTITY_ID
 from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
@@ -81,15 +85,32 @@ def read_indoor(hass: HomeAssistant, climate_entity: str, temp_sensor: str | Non
         return None
 
 
-def read_setpoint(hass: HomeAssistant, climate_entity: str) -> float | None:
-    state = hass.states.get(climate_entity)
-    if state is None:
-        return None
-    val = state.attributes.get(ATTR_TEMPERATURE)
+def setpoint_from_attributes(attrs) -> float | None:
+    """Heating setpoint from climate attributes.
+
+    Single-setpoint thermostats report ``temperature``. Range-only thermostats
+    (e.g. Bosch BTH-RM via Zigbee2MQTT) report ``target_temp_low`` (heating)
+    and ``target_temp_high`` (cooling) instead; the heating setpoint is the low
+    value.
+    """
+    val = attrs.get(ATTR_TEMPERATURE)
+    if val is None:
+        val = attrs.get(ATTR_TARGET_TEMP_LOW)
     try:
         return None if val is None else _plausible(float(val))
     except (TypeError, ValueError):
         return None
+
+
+def is_range_only(attrs) -> bool:
+    return attrs.get(ATTR_TEMPERATURE) is None and attrs.get(ATTR_TARGET_TEMP_LOW) is not None
+
+
+def read_setpoint(hass: HomeAssistant, climate_entity: str) -> float | None:
+    state = hass.states.get(climate_entity)
+    if state is None:
+        return None
+    return setpoint_from_attributes(state.attributes)
 
 
 def read_limits(hass: HomeAssistant, climate_entity: str, runtime: ZoneRuntime) -> None:
@@ -194,12 +215,24 @@ async def async_write_setpoint(
     last = runtime.last_written_setpoint
     if last is not None and abs(target - last) < SETPOINT_DEADBAND:
         return False
-    await hass.services.async_call(
-        "climate",
-        "set_temperature",
-        {ATTR_ENTITY_ID: climate_entity, ATTR_TEMPERATURE: target},
-        blocking=True,
-    )
+    data = {ATTR_ENTITY_ID: climate_entity, ATTR_TEMPERATURE: target}
+    state = hass.states.get(climate_entity)
+    if state is not None and is_range_only(state.attributes):
+        # Range-only thermostat: move the heating (low) setpoint, keep the
+        # cooling (high) setpoint, never letting it fall below the low one.
+        high = state.attributes.get(ATTR_TARGET_TEMP_HIGH)
+        try:
+            high = float(high) if high is not None else None
+        except (TypeError, ValueError):
+            high = None
+        if high is None or high < target:
+            high = target
+        data = {
+            ATTR_ENTITY_ID: climate_entity,
+            ATTR_TARGET_TEMP_LOW: target,
+            ATTR_TARGET_TEMP_HIGH: high,
+        }
+    await hass.services.async_call("climate", "set_temperature", data, blocking=True)
     runtime.last_written_setpoint = target
     runtime.last_written_at = dt_util.now()
     runtime.last_seen_setpoint = target
