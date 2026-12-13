@@ -243,8 +243,13 @@ async def _bootstrap_zone(hass: HomeAssistant, coordinator, cfg: dict, days: int
     for entity in zi.solar_entities:
         solar_states.append(sorted(raw.get(entity, []), key=_stamp))
         live = hass.states.get(entity)
+        # A series is required for history only when the state is NOT itself the
+        # current power (e.g. Solcast's daily kWh state). PVnode-style sensors whose
+        # state tracks their own series can be bootstrapped from state history.
         live_series.append(
-            live is not None and bool(inputs.parse_forecast_series(live.attributes)[0])
+            live is not None
+            and bool(inputs.parse_forecast_series(live.attributes)[0])
+            and not inputs.state_tracks_series(live)
         )
     missing = [
         e

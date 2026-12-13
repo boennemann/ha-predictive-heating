@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 import math
 
 import numpy as np
@@ -179,6 +179,31 @@ def _series_value_at(state, when: datetime, value_key: str | None) -> float | No
     if not times or when < min(times) or when > max(times):
         return None
     return float(interp_hold_zero(times, values, [when])[0])
+
+
+def state_tracks_series(
+    state, now: datetime | None = None, value_key: str | None = None
+) -> bool:
+    """True when the entity's state is its own series value at ``now``.
+
+    PVnode / forecast.solar style sensors publish the current forecast power as
+    their state, so their recorded state history is a valid solar history even
+    though the series attribute itself is not recorded. Solcast publishes a
+    daily energy total as state, which does not match the series and must not
+    be used. Relative tolerance 15 % (no absolute floor, so kW-scale sensors
+    are judged correctly; at night both are ~0).
+    """
+    now = now or dt_util.now()
+    current = _to_float(state.state)
+    if current is None:
+        return False
+    # PVnode's state is the value of the current or the next 15-min slot, so
+    # compare against the series around now, not only at the exact instant.
+    for offset in (0, -15, 15):
+        series = _series_value_at(state, now + timedelta(minutes=offset), value_key)
+        if series is not None and abs(current - series) <= 0.15 * abs(series) + 1e-6:
+            return True
+    return False
 
 
 def solar_value_at(state, when: datetime, value_key: str | None = None) -> float | None:

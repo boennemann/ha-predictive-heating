@@ -147,6 +147,8 @@ async def test_bootstrap_skips_rows_when_a_series_entity_has_no_series_in_histor
 ):
     # Live: Solcast-like sensor with a forecast series (state = daily total).
     _set_states(hass)
+    pv = hass.states.get("sensor.pv_se")
+    hass.states.async_set("sensor.pv_se", "12.4", dict(pv.attributes))
     coordinator = await _setup(hass, _entry(_zone(**RICH_ZONE)))
     core = coordinator._zones["vt"]
     core.buffer.clear()
@@ -165,3 +167,16 @@ async def test_bootstrap_falls_back_to_state_for_entities_without_a_live_series(
     await _run_bootstrap(hass, coordinator, _hist_raw(pv_state="200"))
     assert core.buffer
     assert {row[2] for row in core.buffer} == {0.2}  # 200 / scale 1000
+
+
+async def test_bootstrap_uses_state_history_when_state_tracks_its_series(
+    recorder_mock, enable_custom_integrations, hass: HomeAssistant
+):
+    # PVnode: series attribute is not recorded, but the state is the current power.
+    _set_states(hass)  # live state 500 == series value 500
+    coordinator = await _setup(hass, _entry(_zone(**RICH_ZONE)))
+    core = coordinator._zones["vt"]
+    core.buffer.clear()
+    await _run_bootstrap(hass, coordinator, _hist_raw(pv_state="200"))
+    assert core.buffer
+    assert {row[2] for row in core.buffer} == {0.2}
