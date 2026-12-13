@@ -36,7 +36,7 @@ def test_lookahead_is_the_max_over_the_window():
 
 def test_heating_plan_that_reaches_the_target_writes_at_least_the_target():
     # A slow floor plan creeping up: the next hour is still far below target.
-    plan = list(np.linspace(20.1, 21.0, 24))
+    plan = list(np.linspace(20.1, 21.0, 6)) + [21.0] * 18
     sp = LA(plan, 30, 60, 19, 23, False, 20.0, heating=True, comfort_target=21.0, quantum=0.5)
     assert sp == 21.0
     # A plan that never gets there (expensive hours) gets no such floor.

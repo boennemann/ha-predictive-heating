@@ -61,12 +61,14 @@ from .const import (
     DISTURBANCE_DROP_SIGMA,
     DISTURBANCE_HOLD,
     DOMAIN,
-    DUTY_SCALE,
+    DUTY_KH_MIN_FRACTION,
+    DUTY_KH_PRIOR_K_PER_H,
     DUTY_U_MAX,
     FIT_RMSE_AUTONOMY_THRESHOLD,
     FLOW_CURVE_MIN_DUTY,
     FLOW_MAX_AGE_MIN,
     FLOW_CURVE_MIN_POINTS,
+    KH_PRIOR_LEGACY,
     FLOW_TEMP_MAX,
     FLOW_TEMP_MIN,
     HBIAS_ALPHA,
@@ -78,6 +80,7 @@ from .const import (
     REFIT_INTERVAL_HOURS,
     SETPOINT_READBACK_TOLERANCE,
     ZONE_MODE_ADVISORY,
+    ZONE_MODE_AUTO,
 )
 from .control import mpc
 from .forecast import (
@@ -826,9 +829,10 @@ class PredictiveHeatingCoordinator(DataUpdateCoordinator):
             comfort_min=comfort_min,
             comfort_max=comfort_max,
             w_comfort=w_comfort,
-            # u is a 0..1 duty for measured zones (u_max 1 instead of ~6): scale
-            # the energy weight so the price term keeps its relative weight.
-            w_energy=w_energy * (DUTY_SCALE if zi.measured else 1.0),
+            # u is a 0..1 duty for measured zones: scale the energy weight by the
+            # heating gain so a kelvin costs the same as in a legacy zone.
+            w_energy=w_energy
+            * (max(model.kh, 1e-3) / KH_PRIOR_LEGACY if zi.measured else 1.0),
             start_hour=start_hour,
             vent=vent_fc,
             **solve_kwargs,
@@ -843,7 +847,9 @@ class PredictiveHeatingCoordinator(DataUpdateCoordinator):
             # temperature a little ahead instead of adding heat demand to it.
             u_max_cfg = solve_kwargs.get("u_max", DUTY_U_MAX)
             u_max0 = float(np.atleast_1d(u_max_cfg)[0])
-            heating_plan = inputs.is_heating_plan(float(plan.u0), u_max0)
+            heating_plan = inputs.is_heating_plan(
+                float(plan.u0), u_max0, previous=core.sp_hysteresis.heating
+            )
             recommended = inputs.lookahead_setpoint(
                 plan.temperature,
                 step_min,
@@ -861,6 +867,8 @@ class PredictiveHeatingCoordinator(DataUpdateCoordinator):
                 recommended,
                 heating_plan,
                 core.runtime.effective_step or core.runtime.step or 0.1,
+                comfort_min,
+                comfort_max,
             )
         else:
             recommended = recommended_setpoint(
@@ -927,6 +935,13 @@ class PredictiveHeatingCoordinator(DataUpdateCoordinator):
             result.override_remaining_min = max(0.0, round(remaining, 1))
         zone_mode = cfg.get(CONF_ZONE_MODE)
         fit_ok = model.rmse is not None and model.rmse <= FIT_RMSE_AUTONOMY_THRESHOLD
+        if zi.measured:
+            # Measured heat input: advisory unless the user explicitly chose an
+            # autonomous mode, and only with a plausible heating gain.
+            kh_prior = DUTY_KH_PRIOR_K_PER_H * step_min / 60.0
+            fit_ok = fit_ok and model.kh >= DUTY_KH_MIN_FRACTION * kh_prior
+            if zone_mode != ZONE_MODE_AUTO:
+                zone_mode = ZONE_MODE_ADVISORY
         advisory = (
             not enabled
             or zone_mode == ZONE_MODE_ADVISORY

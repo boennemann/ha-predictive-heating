@@ -432,8 +432,10 @@ def lookahead_setpoint(
         # of the window instead.
         value = points[-1]
     if heating:
-        if comfort_target is not None and max(plan_temperature) >= comfort_target - 0.25:
-            value = max(value, comfort_target)
+        if comfort_target is not None:
+            floor_n = max(window, int(round(FLOOR_MIN_HORIZON_MIN / step_minutes)))
+            if max(plan_temperature[:floor_n]) >= comfort_target - 0.25:
+                value = max(value, comfort_target)
         value = _round_to(value, quantum, up=True)
     else:
         value = _round_to(value, quantum, up=False)
@@ -441,6 +443,9 @@ def lookahead_setpoint(
 
 
 ROUND_TOLERANCE_K = 0.1
+HEATING_ON_FRACTION = 0.15
+HEATING_OFF_FRACTION = 0.05
+FLOOR_MIN_HORIZON_MIN = 180.0  # comfort-target floor looks at least this far ahead
 
 
 def _round_to(value: float, quantum: float | None, up: bool) -> float:
@@ -458,11 +463,25 @@ def _round_to(value: float, quantum: float | None, up: bool) -> float:
     return round(ratio * quantum, 6)
 
 
-def is_heating_plan(u0: float, u_max0: float, threshold: float = 0.1) -> bool:
-    """Whether the first planned input is more than ``threshold`` of its limit."""
+def is_heating_plan(
+    u0: float,
+    u_max0: float,
+    previous: bool | None = None,
+    on: float = HEATING_ON_FRACTION,
+    off: float = HEATING_OFF_FRACTION,
+) -> bool:
+    """Whether the first planned input counts as heating (with hysteresis).
+
+    Switches on above ``on`` of the limit and off below ``off``; in between the
+    ``previous`` state is kept (no previous state: on-threshold decides), so a
+    plan hovering near the threshold does not flip the setpoint rounding.
+    """
     if u_max0 <= 0:
         return False
-    return (u0 / u_max0) > threshold
+    ratio = u0 / u_max0
+    if previous:
+        return ratio >= off
+    return ratio > on
 
 
 @dataclass
@@ -471,16 +490,38 @@ class SetpointHysteresis:
 
     A new candidate replaces the held value only if it differs by at least one
     ``step`` for two consecutive cycles (same candidate both times), or the
-    heating/idle state of the plan flipped (then at once).
+    heating/idle state of the plan flipped (then at once). The output is always
+    clamped to the comfort band, and the state is dropped when the band changes.
     """
 
     value: float | None = None
     heating: bool | None = None
     pending: float | None = None
+    band: tuple[float, float] | None = None
 
-    def update(self, candidate: float, heating: bool, step: float) -> float:
+    def update(
+        self,
+        candidate: float,
+        heating: bool,
+        step: float,
+        comfort_min: float | None = None,
+        comfort_max: float | None = None,
+    ) -> float:
         step = step if step and step > 0 else 0.1
         eps = 1e-6
+        band = (
+            None if comfort_min is None or comfort_max is None
+            else (float(comfort_min), float(comfort_max))
+        )
+        if band != self.band:
+            self.value, self.heating, self.pending = None, None, None
+            self.band = band
+        out = self._update(candidate, heating, step, eps)
+        if band is not None:
+            out = max(band[0], min(band[1], out))
+        return out
+
+    def _update(self, candidate: float, heating: bool, step: float, eps: float) -> float:
         if self.value is None or self.heating is None or heating != self.heating:
             self.value, self.heating, self.pending = candidate, heating, None
             return candidate

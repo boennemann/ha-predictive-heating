@@ -58,6 +58,7 @@ from .const import (
     DOMAIN,
     MAX_ZONES,
     MODES,
+    ZONE_MODE_ADVISORY,
     ZONE_MODE_AUTO,
     ZONE_MODES,
 )
@@ -279,7 +280,15 @@ def _zone_schema(defaults: dict[str, Any]) -> vol.Schema:
                 selector.NumberSelectorConfig(min=5, max=30, step=0.5, unit_of_measurement="°C")
             ),
             vol.Optional(
-                CONF_ZONE_MODE, default=defaults.get(CONF_ZONE_MODE, ZONE_MODE_AUTO)
+                CONF_ZONE_MODE,
+                default=defaults.get(
+                    CONF_ZONE_MODE,
+                    # Zones with a measured heat input start advisory: the user
+                    # has to opt in to autonomous setpoint writes.
+                    ZONE_MODE_ADVISORY
+                    if defaults.get(CONF_HEAT_INPUT_ENTITY)
+                    else ZONE_MODE_AUTO,
+                ),
             ): selector.SelectSelector(
                 selector.SelectSelectorConfig(
                     options=ZONE_MODES, translation_key="zone_mode"

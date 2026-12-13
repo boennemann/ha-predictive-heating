@@ -205,6 +205,12 @@ temperature, flow sensor the mixing-circuit flow, price `sensor.evcc_forecast_pl
 2. Run `predictive_heating.train_now` to bootstrap from history.
 3. Once `model_fit_rmse` is below ~1 °C, flip zones (and the master switch) to autonomous.
 
+**Zones with a measured heat input** (a thermostat duty / `power_percent` entity) are
+advisory unless you explicitly set the zone's control mode to autonomous, and even then
+the integration only writes setpoints while the fit passes the RMSE gate **and** the
+identified heating gain `kh` is at least 30 % of its prior. A collapsed `kh` (which closed-loop
+thermostat data can produce) keeps the zone advisory.
+
 ## Development / testing
 
 This repo follows the standard HA custom-integration workflow.

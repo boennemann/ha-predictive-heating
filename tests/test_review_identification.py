@@ -9,6 +9,7 @@ from homeassistant.core import HomeAssistant
 from custom_components.predictive_heating.const import (
     DUTY_KH_PRIOR_K_PER_H,
     DUTY_SCALE,
+    KH_PRIOR_LEGACY,
 )
 from custom_components.predictive_heating.models.identification import (
     EXCITATION_U_STD,
@@ -77,15 +78,18 @@ async def test_energy_weight_is_scaled_for_duty_zones_only(
 
     from .test_rich_inputs import RICH_ZONE, _entry, _set_states, _setup, _zone
 
-    seen: dict[str, list] = {"duty": []}
+    seen: dict[str, list] = {"duty": [], "kh": []}
     real = coord_mod.mpc.solve
 
     def spy(*args, **kwargs):
         seen["duty"].append(kwargs["w_energy"])
+        seen["kh"].append(kwargs["model"].kh)
         return real(*args, **kwargs)
 
     _set_states(hass)
     with patch.object(coord_mod.mpc, "solve", spy):
         coordinator = await _setup(hass, _entry(_zone(**RICH_ZONE)))
         base = coordinator._weights()[1]
-    assert seen["duty"] and seen["duty"][0] == pytest.approx(base * DUTY_SCALE)
+    assert seen["duty"] and seen["duty"][0] == pytest.approx(
+        base * seen["kh"][0] / KH_PRIOR_LEGACY
+    )
