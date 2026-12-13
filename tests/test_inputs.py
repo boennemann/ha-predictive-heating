@@ -413,20 +413,56 @@ def test_price_points_deltas_as_long_as_values_and_irregular():
 
 def test_price_forecast_holds_last_value_and_reports_coverage():
     from custom_components.predictive_heating.forecast import (
-        _interp_series,
+        _interp_step,
         price_coverage_hours,
     )
 
     state = SimpleNamespace(attributes={"rates": EVCC_RATES}, state="9.9")
     times, values = _extract_price_points(state)
     grid = [times[0] + timedelta(minutes=30 * k) for k in range(8)]
-    series = _interp_series(times, values, grid, fill=9.9)
+    series = _interp_step(times, values, grid, fill=9.9)
     assert series[0] == pytest.approx(0.4059)
     assert series[-1] == pytest.approx(0.32)  # last value, not the state (9.9)
-    assert price_coverage_hours(state, now=times[0] + timedelta(minutes=45)) == 1.0
+    # The last point (+105 min) still prices its own 15 min slot: ends at +120 min.
+    assert price_coverage_hours(state, now=times[0] + timedelta(minutes=45)) == 1.25
     assert price_coverage_hours(state, now=times[0] + timedelta(hours=5)) == 0.0
     assert price_coverage_hours(SimpleNamespace(attributes={}), now=T0) is None
     assert price_coverage_hours(None) is None
+
+
+def test_prices_are_piecewise_constant_not_interpolated():
+    from custom_components.predictive_heating.forecast import _interp_step
+
+    times = [T0 + timedelta(minutes=15 * k) for k in range(3)]
+    values = [0.10, 0.50, 0.20]
+    grid = [T0 + timedelta(minutes=m) for m in (-30, 0, 7, 14, 15, 22, 29, 30, 200)]
+    out = _interp_step(times, values, grid, fill=9.9)
+    assert out.tolist() == [0.10, 0.10, 0.10, 0.10, 0.50, 0.50, 0.50, 0.20, 0.20]
+    assert _interp_step([], [], grid, fill=9.9).tolist() == [9.9] * len(grid)
+
+
+def test_compact_rates_start_without_offset_is_utc():
+    from custom_components.predictive_heating.forecast import _extract_compact_rates
+
+    times, _ = _extract_compact_rates(
+        {"start_utc": "2026-12-12T23:00:00", "deltas_in_minutes": [15], "values": [1, 2]}
+    )
+    assert times[0] == datetime(2026, 12, 12, 23, 0, tzinfo=timezone.utc)
+
+
+def test_price_coverage_of_list_shapes_includes_the_last_slot():
+    from custom_components.predictive_heating.forecast import price_coverage_hours
+
+    hourly = SimpleNamespace(
+        attributes={
+            "raw_today": [
+                {"start": (T0 + timedelta(hours=h)).isoformat(), "value": 0.2}
+                for h in range(3)
+            ]
+        }
+    )
+    # Last point at +2 h, slot of 1 h: prices reach +3 h.
+    assert price_coverage_hours(hourly, now=T0) == 3.0
 
 
 def test_mpc_preheats_into_cheap_window_with_duty_u_max():

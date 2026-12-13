@@ -103,6 +103,30 @@ def _interp_series(
     return np.interp(gx, xs, ys, left=ys[0], right=ys[-1]).astype(float)
 
 
+def _interp_step(
+    times: list[datetime],
+    values: list[float],
+    grid: list[datetime],
+    fill: float,
+) -> np.ndarray:
+    """Piecewise-constant lookup: each grid point gets the previous price.
+
+    A price point is valid from its timestamp until the next one, so the value
+    must not be blended towards the next slot. Before the first point the first
+    value holds; after the last one the last value holds.
+    """
+    if not times or not values:
+        return np.full(len(grid), fill, dtype=float)
+    base = grid[0]
+    xs = np.array([(t - base).total_seconds() for t in times], dtype=float)
+    ys = np.array(values, dtype=float)
+    order = np.argsort(xs, kind="stable")
+    xs, ys = xs[order], ys[order]
+    gx = np.array([(t - base).total_seconds() for t in grid], dtype=float)
+    idx = np.searchsorted(xs, gx, side="right") - 1
+    return ys[np.clip(idx, 0, len(ys) - 1)].astype(float)
+
+
 async def async_get_weather_forecast(
     hass: HomeAssistant,
     weather_entity: str,
@@ -181,6 +205,10 @@ def _extract_compact_rates(rates) -> tuple[list[datetime], list[float]]:
     parsed = dt_util.parse_datetime(start) if isinstance(start, str) else start
     if parsed is None:
         return [], []
+    if parsed.tzinfo is None:
+        # The field is named start_utc: a value without offset is UTC, not
+        # local time (as_local would assume the HA time zone).
+        parsed = parsed.replace(tzinfo=dt_util.UTC)
     when = dt_util.as_local(parsed)
     times: list[datetime] = []
     values: list[float] = []
@@ -198,17 +226,39 @@ def _extract_compact_rates(rates) -> tuple[list[datetime], list[float]]:
     return times, values
 
 
-def price_coverage_hours(state, now: datetime | None = None) -> float | None:
-    """Hours from ``now`` until the last known price point (0 if exhausted).
+def _last_slot_duration(state, times: list[datetime]) -> timedelta:
+    """Duration of the last price slot (its value holds that long).
 
-    None when no price entity/series is available. Beyond this horizon the
-    forecast holds the last known value.
+    Compact evcc rates: the last delta. List shapes: the gap between the last
+    two points. A lone point is taken as one hour.
+    """
+    rates = state.attributes.get("rates") if state is not None else None
+    if isinstance(rates, dict):
+        deltas = rates.get("deltas_in_minutes")
+        if isinstance(deltas, (list, tuple)) and deltas:
+            try:
+                return timedelta(minutes=float(deltas[-1]))
+            except (TypeError, ValueError):
+                pass
+    ordered = sorted(times)
+    if len(ordered) >= 2:
+        return ordered[-1] - ordered[-2]
+    return timedelta(hours=1)
+
+
+def price_coverage_hours(state, now: datetime | None = None) -> float | None:
+    """Hours from ``now`` until the last known price slot ends (0 if exhausted).
+
+    Prices are piecewise constant, so the last point still prices its whole
+    slot. None when no price entity/series is available. Beyond this horizon
+    the forecast holds the last known value.
     """
     times, _ = _extract_price_points(state)
     if not times:
         return None
     now = now or dt_util.now()
-    return round(max(0.0, (max(times) - now).total_seconds() / 3600.0), 2)
+    end = max(times) + _last_slot_duration(state, times)
+    return round(max(0.0, (end - now).total_seconds() / 3600.0), 2)
 
 
 def _extract_price_points(state) -> tuple[list[datetime], list[float]]:
@@ -292,6 +342,6 @@ async def async_get_price_forecast(
     times, values = _extract_price_points(state)
     if not times:
         return np.full(n, flat, dtype=float)
-    series = _interp_series(times, values, grid, flat)
+    series = _interp_step(times, values, grid, flat)
     # Guard against zero/negative scaling collapsing the objective.
     return np.clip(series, 0.01, None)

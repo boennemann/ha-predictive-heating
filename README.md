@@ -156,9 +156,11 @@ attributes of the *Model fit RMSE* sensor.
 ### Price forecast shapes
 Price entities may expose lists under `raw_today`/`raw_tomorrow`/`forecast` (time key
 `start|hour|time|datetime`) or the compact evcc shape
-`rates: {start_utc, deltas_in_minutes[], values[]}`. Beyond the last point the last value
+`rates: {start_utc, deltas_in_minutes[], values[]}` (a `start_utc` without offset is read
+as UTC). Prices are piecewise constant: a grid point gets the price of the slot it lies
+in (no interpolation between slots). Beyond the last point the last value
 is held; `price_coverage_hours` (recommended-setpoint sensor attribute) tells how far
-real prices reach.
+real prices reach, including the duration of the last slot.
 
 ### Diagnostics
 The *Recommended setpoint* sensor shows `u_source` (`proxy|measured|measured+flow`),
