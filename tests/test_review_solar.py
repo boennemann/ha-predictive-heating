@@ -82,3 +82,11 @@ async def test_sol_clipped_is_exposed_and_default_scale_is_10kw(
     default = {CONF_SOLAR_FORECAST_ENTITIES: ["sensor.pv_se"]}
     zi = coordinator.zone_inputs(_zone(**default))
     assert zi.solar_scale == 10000.0 == ZoneInputs().solar_scale
+
+
+def test_bulky_diagnostics_are_not_recorded():
+    from custom_components.predictive_heating.sensor import ZoneSensor
+
+    assert "sol_forecast" in ZoneSensor._unrecorded_attributes
+    # Small scalar diagnostics stay in the history.
+    assert "sol_clipped" not in ZoneSensor._unrecorded_attributes
