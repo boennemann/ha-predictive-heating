@@ -320,6 +320,12 @@ def test_signature_matching_rules():
     assert inputs.signature_matches(rich, rich)
     assert not inputs.signature_matches(rich, flow)
     assert not inputs.signature_matches(legacy, rich)
+    # Weather proxy <-> irradiance sensor on a legacy zone: same class, keep the model.
+    assert inputs.signature_matches(legacy, irr) and inputs.signature_matches(irr, legacy)
+    assert not inputs.signature_matches(irr, rich)
+    assert not inputs.signature_matches(
+        irr, inputs.input_signature("measured", "irradiance", False)
+    )
     # Scale changes alter the semantics of sol.
     assert not inputs.signature_matches(
         rich, inputs.input_signature("measured", "entities:sensor.a", False, 500.0)

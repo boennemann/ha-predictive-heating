@@ -429,11 +429,16 @@ def signature_matches(stored: str | None, current: str) -> bool:
     """Whether stored learning data is compatible with ``current`` inputs.
 
     Data stored before signatures existed is compatible only with a legacy
-    (no rich input) configuration.
+    (no rich input) configuration. Two legacy signatures always match: the
+    weather proxy and a plain irradiance sensor are the same class of input
+    (a 0..1 solar proxy the model rescales through ``ks``), so toggling an
+    irradiance sensor on a zone without rich inputs keeps its model.
     """
     if stored is None:
         return is_legacy_signature(current)
-    return stored == current
+    if stored == current:
+        return True
+    return is_legacy_signature(stored) and is_legacy_signature(current)
 
 
 # ------------------------------------------------------------ zone configuration
