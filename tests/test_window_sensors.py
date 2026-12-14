@@ -361,18 +361,97 @@ async def test_missing_contact_pauses_learning_and_warns_once(
     assert caplog.text.count(f"window contact {WINDOW} has no state") == 1
 
 
-async def test_user_setpoint_change_with_open_window_is_still_a_manual_override(
+def _set_thermostat(hass, setpoint):
+    state = hass.states.get("climate.vt")
+    hass.states.async_set(
+        "climate.vt", state.state, {**state.attributes, "temperature": setpoint}
+    )
+
+
+async def test_frost_setpoint_of_the_window_mode_is_not_a_manual_override(
     recorder_mock, enable_custom_integrations, hass: HomeAssistant
 ):
-    coordinator, core, _writes = await _window_zone(hass, "on")
+    """An automation puts the thermostat into its window-open mode: it reports 8."""
+    coordinator, core, writes = await _window_zone(hass)
     core.model = _model()
     await coordinator.async_refresh()
-    assert not coordinator.data["vt"].manual_override
-    state = hass.states.get("climate.vt")
-    hass.states.async_set("climate.vt", state.state, {**state.attributes, "temperature": 19.0})
+    before = coordinator.data["vt"].recommended_setpoint
+    assert len(writes) == 1
+    _set_thermostat(hass, before)  # the thermostat took the write
     await coordinator.async_refresh()
-    assert coordinator.data["vt"].manual_override
-    assert coordinator.data["vt"].recommended_setpoint == 19.0
+    core.runtime.last_written_at -= timedelta(hours=1)  # and it has long settled
+
+    hass.states.async_set(WINDOW, "on")
+    _set_thermostat(hass, 8.0)
+    for _ in range(2):
+        await coordinator.async_refresh()
+        res = coordinator.data["vt"]
+        assert res.window_open is True and not res.manual_override
+        assert res.recommended_setpoint == before
+        assert res.applied_setpoint == 8.0
+
+    # Window closed, the thermostat is back on its old setpoint: no hold.
+    hass.states.async_set(WINDOW, "off")
+    _set_thermostat(hass, before)
+    await coordinator.async_refresh()
+    res = coordinator.data["vt"]
+    assert res.window_open is False and not res.manual_override
+    assert core.runtime.override_until is None
+
+
+async def test_cycle_right_after_closing_does_not_take_the_frost_setpoint_for_the_user(
+    recorder_mock, enable_custom_integrations, hass: HomeAssistant
+):
+    """The contact reads closed, the thermostat has not left its window mode yet."""
+    coordinator, core, writes = await _window_zone(hass)
+    core.model = _model()
+    await coordinator.async_refresh()
+    before = coordinator.data["vt"].recommended_setpoint
+    _set_thermostat(hass, before)
+    await coordinator.async_refresh()
+    core.runtime.last_written_at -= timedelta(hours=1)
+
+    hass.states.async_set(WINDOW, "on")
+    _set_thermostat(hass, 8.0)
+    await coordinator.async_refresh()
+
+    hass.states.async_set(WINDOW, "off")
+    await coordinator.async_refresh()  # still reports 8
+    res = coordinator.data["vt"]
+    assert res.window_open is False and not res.manual_override
+    assert core.runtime.override_until is None
+    assert core.closed_setpoint != 8.0
+
+    _set_thermostat(hass, before)
+    core.windows.last_open -= timedelta(minutes=15)
+    await coordinator.async_refresh()
+    res = coordinator.data["vt"]
+    assert not res.manual_override and core.runtime.override_until is None
+
+
+async def test_setpoint_changed_with_an_open_window_counts_once_it_is_closed(
+    recorder_mock, enable_custom_integrations, hass: HomeAssistant
+):
+    coordinator, core, writes = await _window_zone(hass)
+    core.model = _model()
+    await coordinator.async_refresh()
+    _set_thermostat(hass, coordinator.data["vt"].recommended_setpoint)
+    await coordinator.async_refresh()
+    written = len(writes)
+
+    core.runtime.last_written_at -= timedelta(hours=1)  # our write has long settled
+    hass.states.async_set(WINDOW, "on")
+    _set_thermostat(hass, 17.0)
+    await coordinator.async_refresh()
+    assert not coordinator.data["vt"].manual_override
+
+    hass.states.async_set(WINDOW, "off")
+    await coordinator.async_refresh()
+    core.windows.last_open -= timedelta(minutes=10)  # closed a while ago
+    await coordinator.async_refresh()
+    res = coordinator.data["vt"]
+    assert res.window_open is False and res.manual_override
+    assert res.advisory and len(writes) == written
 
 
 async def test_slow_node_follows_the_room_during_a_window_freeze(

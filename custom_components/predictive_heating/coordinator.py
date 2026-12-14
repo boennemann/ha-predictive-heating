@@ -63,6 +63,7 @@ from .const import (
     DISTURBANCE_DROP_MIN,
     DISTURBANCE_DROP_SIGMA,
     DISTURBANCE_HOLD,
+    SETPOINT_SETTLE,
     WINDOW_RECOVERY_HOLD,
     WINDOW_RETURN_SETTLE,
     DOMAIN,
@@ -208,6 +209,8 @@ class _ZoneCore:
     windows: inputs.WindowTracker = field(default_factory=inputs.WindowTracker)
     freeze_tw_at: object | None = None
     windows_missing: set = field(default_factory=set)
+    # Setpoint of the thermostat at the last cycle with the windows closed.
+    closed_setpoint: float | None = None
     sp_hysteresis: inputs.SetpointHysteresis = field(
         default_factory=inputs.SetpointHysteresis
     )
@@ -977,9 +980,15 @@ class PredictiveHeatingCoordinator(DataUpdateCoordinator):
 
         if disturbance and core.hold_setpoint is not None:
             recommended = core.hold_setpoint
-        if window_open and current_setpoint is not None:
-            # Never steer against an open window: leave the thermostat as it is.
-            recommended = current_setpoint
+        if window_open:
+            # Never steer against an open window: leave the thermostat as it
+            # is. Shown is what it had with the windows closed: in its own
+            # window-open mode a thermostat may report a frost setpoint.
+            held = core.closed_setpoint
+            if held is None:
+                held = current_setpoint
+            if held is not None:
+                recommended = held
 
         result.recommended_setpoint = climate_io.quantise(recommended, core.runtime)
         result.applied_setpoint = current_setpoint
@@ -1024,9 +1033,23 @@ class PredictiveHeatingCoordinator(DataUpdateCoordinator):
             result.estimated_savings = round(max(0.0, baseline_u - plan.u0), 2)
 
         # 2) Guardrails.
-        manual = climate_io.detect_manual_override(
-            self.hass, climate_entity, core.runtime
+        # Just closed: the thermostat may not have reported its old setpoint yet.
+        window_settling = (
+            bool(window_sensors)
+            and not window_open
+            and core.windows.last_open is not None
+            and now - core.windows.last_open < SETPOINT_SETTLE
         )
+        if window_open or window_settling:
+            # A thermostat switched to its window-open mode reports a frost
+            # setpoint, and its old one again afterwards: that is not the user.
+            # A setpoint that is still different once the windows are closed
+            # is found then.
+            manual = climate_io.override_active(core.runtime)
+        else:
+            manual = climate_io.detect_manual_override(
+                self.hass, climate_entity, core.runtime
+            )
         result.manual_override = manual
         if core.runtime.override_until is not None:
             remaining = (core.runtime.override_until - dt_util.now()).total_seconds() / 60.0
@@ -1057,6 +1080,10 @@ class PredictiveHeatingCoordinator(DataUpdateCoordinator):
             )
             if not disturbance:
                 core.hold_setpoint = result.recommended_setpoint
+        if result.applied:
+            core.closed_setpoint = result.recommended_setpoint
+        elif not window_open and not window_settling and current_setpoint is not None:
+            core.closed_setpoint = current_setpoint
         return result
 
     # --------------------------------------------------------------- helpers

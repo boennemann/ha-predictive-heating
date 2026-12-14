@@ -141,6 +141,11 @@ def _hold_active(runtime: ZoneRuntime, now: datetime) -> bool:
     return runtime.override_until is not None and now < runtime.override_until
 
 
+def override_active(runtime: ZoneRuntime) -> bool:
+    """Whether a manual-override hold is running, without looking for a new one."""
+    return _hold_active(runtime, dt_util.now())
+
+
 def detect_manual_override(
     hass: HomeAssistant, climate_entity: str, runtime: ZoneRuntime
 ) -> bool:

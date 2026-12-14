@@ -168,8 +168,11 @@ sudden temperature drop; a window that is tilted for hours cools the room slowly
 trips it, and its rows would be learned as the building's normal heat loss.
 
 - **While a contact is open** the zone writes no setpoint (the recommendation is what the
-  thermostat already has) and learns nothing. A change of the setpoint by hand is still
-  honoured as a manual override.
+  thermostat had with the windows closed; after a restart with an open window, what it
+  reports now) and learns nothing. Setpoint changes are not
+  read as manual in that time: a thermostat put into its own window-open mode reports a
+  frost setpoint (a Bosch BTH-RM230Z: 8 °C) and its old one again afterwards. A setpoint
+  that is still different once the windows are closed starts the manual-override hold then.
 - **When the last one closes** control resumes at once with a fresh plan; learning stays
   paused for another 60 minutes while the room air recovers from the surfaces.
 - **A "closed" right after a dropout is not believed.** A contact that was open before it
@@ -197,8 +200,8 @@ trips it, and its rows would be learned as the building's normal heat loss.
   is cleared automatically.
 
 HeatPilot does not stop the heating itself. Pair the contacts with whatever pauses your
-thermostat (its own window mode, or switching it off); a setback written to the setpoint
-by an automation looks like a manual change and starts the manual-override hold. In a
+thermostat (its own window mode, or switching it off). Whatever does that must put the
+setpoint back when the window closes; one it leaves changed counts as a manual change. In a
 room whose window is open every night, the night hours contribute no rows, so their
 hourly bias stays near zero, and the batch fit chains the remaining rows without knowing
 about the gaps.
