@@ -30,6 +30,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     coordinator = PredictiveHeatingCoordinator(hass, entry, store)
     coordinator.init_zones()
+    entry.async_on_unload(coordinator.async_track_windows())
     await coordinator.async_config_entry_first_refresh()
 
     domain_data[entry.entry_id] = {"coordinator": coordinator, "store": store}

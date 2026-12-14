@@ -200,11 +200,13 @@ DISTURBANCE_HOLD = timedelta(minutes=60)
 # this long while the room air recovers from the surfaces (control resumes at
 # once).
 WINDOW_RECOVERY_HOLD = timedelta(minutes=60)
-# A contact counts as closed for control only once it has read closed this
-# long. Contacts behind a bridge can report a false "closed" for a while after
-# a dropout; a setpoint written in that gap would stay on the thermostat for
-# the rest of the night. Floor heating does not miss the half hour.
-WINDOW_CLOSE_CONFIRM = timedelta(minutes=30)
+# A contact that was open before a dropout (unavailable/unknown) is not
+# believed when it reads "closed" within this time of coming back. Contacts
+# behind a bridge can report a false "closed" after the bridge restarts, until
+# their next telegram; a setpoint written in that gap would stay on the
+# thermostat for the rest of the night. A closing at any other time counts at
+# once.
+WINDOW_RETURN_SETTLE = timedelta(minutes=30)
 
 # Number of parameters in the 3R2C two-node model.
 # [ka, ks, kh, kg, k_aw, k_wa, k_vent]

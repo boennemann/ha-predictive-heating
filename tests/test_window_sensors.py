@@ -19,7 +19,6 @@ from custom_components.predictive_heating.const import (
     CONF_WINDOW_SENSORS,
     CONF_ZONES,
     DOMAIN,
-    WINDOW_CLOSE_CONFIRM,
     WINDOW_RECOVERY_HOLD,
 )
 from custom_components.predictive_heating.models.rc_model_3r2c import RCModel3R2C
@@ -28,7 +27,7 @@ from .test_rich_inputs import _entry, _set_states, _setup, _zone
 
 WINDOW = "binary_sensor.win"
 HOLD = timedelta(minutes=60)
-CONFIRM = timedelta(minutes=30)
+SETTLE = timedelta(minutes=30)
 
 
 def _st(state: str, changed):
@@ -45,35 +44,85 @@ def test_tracker_open_close_and_recovery():
         False,
     )
     t1 = t0 + timedelta(minutes=15)
-    assert tracker.update({WINDOW: _st("on", t1)}, t1, HOLD, CONFIRM) == (True, True)
-    # Closed five minutes before this cycle: not believed yet.
+    assert tracker.update({WINDOW: _st("on", t1)}, t1, HOLD, SETTLE) == (True, True)
+    # Closed five minutes before this cycle: closed at once, still recovering.
     t2 = t1 + timedelta(minutes=15)
     closed_at = t2 - timedelta(minutes=5)
     closed = {WINDOW: _st("off", closed_at)}
-    assert tracker.update(closed, t2, HOLD, CONFIRM) == (True, True)
+    assert tracker.update(closed, t2, HOLD, SETTLE) == (False, True)
     assert tracker.last_open == closed_at
-    # Both spans count from the closing, not from the cycle that saw it.
+    # The recovery counts from the closing, not from the cycle that saw it.
     minute = timedelta(minutes=1)
-    assert tracker.update(closed, closed_at + CONFIRM - minute, HOLD, CONFIRM) == (True, True)
-    assert tracker.update(closed, closed_at + CONFIRM, HOLD, CONFIRM) == (False, True)
-    assert tracker.update(closed, closed_at + HOLD - minute, HOLD, CONFIRM) == (False, True)
-    assert tracker.update(closed, closed_at + HOLD, HOLD, CONFIRM) == (False, False)
+    assert tracker.update(closed, closed_at + HOLD - minute, HOLD, SETTLE) == (False, True)
+    assert tracker.update(closed, closed_at + HOLD, HOLD, SETTLE) == (False, False)
 
 
-def test_tracker_does_not_believe_a_false_closed_after_a_dropout():
-    """A bridge drops out with the window open and reports "off" for a while."""
+def test_tracker_does_not_believe_a_closed_right_after_a_dropout():
+    """A bridge restarts with the window open and reports "off" for a while."""
     t0 = dt_util.utcnow()
     tracker = inputs.WindowTracker()
-    assert tracker.update({WINDOW: _st("on", t0)}, t0, HOLD, CONFIRM) == (True, True)
-    # The two-minute dropout fell between two cycles; this one sees "off".
+    assert tracker.update({WINDOW: _st("on", t0)}, t0, HOLD, SETTLE) == (True, True)
+    # Between two cycles: unavailable, back as "on" for seconds, then "off".
+    back = t0 + timedelta(minutes=5)
+    tracker.observe(WINDOW, "on", "unavailable", back - timedelta(minutes=2))
+    tracker.observe(WINDOW, "unavailable", "on", back)
+    tracker.observe(WINDOW, "on", "off", back + timedelta(seconds=15))
+    false_off = {WINDOW: _st("off", back + timedelta(seconds=15))}
     t1 = t0 + timedelta(minutes=15)
-    false_off = {WINDOW: _st("off", t1 - timedelta(minutes=8))}
-    assert tracker.update(false_off, t1, HOLD, CONFIRM) == (True, True)
-    # 23 minutes of false "off" are still not a closing.
+    assert tracker.update(false_off, t1, HOLD, SETTLE) == (True, True)
+    # The contact's next telegram corrects it; a later real closing counts at once.
     t2 = t1 + timedelta(minutes=15)
-    assert tracker.update(false_off, t2, HOLD, CONFIRM) == (True, True)
-    t3 = t2 + timedelta(minutes=5)
-    assert tracker.update({WINDOW: _st("on", t3)}, t3, HOLD, CONFIRM) == (True, True)
+    tracker.observe(WINDOW, "off", "on", t2)
+    assert tracker.update({WINDOW: _st("on", t2)}, t2, HOLD, SETTLE) == (True, True)
+    t3 = t2 + timedelta(hours=4)
+    assert tracker.update({WINDOW: _st("off", t3)}, t3, HOLD, SETTLE) == (False, True)
+
+
+def test_tracker_distrusts_a_closed_after_a_dropout_when_opened_between_cycles():
+    """The last cycle saw it closed; it was opened, then the bridge dropped out."""
+    t0 = dt_util.utcnow()
+    tracker = inputs.WindowTracker()
+    tracker.update({WINDOW: _st("off", t0 - timedelta(days=1))}, t0, HOLD, SETTLE)
+    tracker.observe(WINDOW, "off", "on", t0 + timedelta(minutes=3))
+    tracker.observe(WINDOW, "on", "unavailable", t0 + timedelta(minutes=5))
+    back = t0 + timedelta(minutes=7)
+    tracker.observe(WINDOW, "unavailable", "on", back)
+    tracker.observe(WINDOW, "on", "off", back + timedelta(seconds=15))
+    false_off = {WINDOW: _st("off", back + timedelta(seconds=15))}
+    assert tracker.update(false_off, t0 + timedelta(minutes=15), HOLD, SETTLE) == (
+        True,
+        True,
+    )
+    assert tracker.update(false_off, t0 + timedelta(minutes=30), HOLD, SETTLE) == (
+        True,
+        True,
+    )
+
+
+def test_tracker_believes_a_closed_that_outlasts_the_settling_time():
+    """Closed during the dropout: believed once the contact has had time to report."""
+    t0 = dt_util.utcnow()
+    tracker = inputs.WindowTracker()
+    tracker.update({WINDOW: _st("on", t0)}, t0, HOLD, SETTLE)
+    tracker.observe(WINDOW, "unavailable", "off", t0 + timedelta(minutes=5))
+    closed = {WINDOW: _st("off", t0 + timedelta(minutes=5))}
+    assert tracker.update(closed, t0 + timedelta(minutes=30), HOLD, SETTLE) == (True, True)
+    assert tracker.update(closed, t0 + timedelta(minutes=36), HOLD, SETTLE) == (False, True)
+    # The recovery counts from the last cycle that still took it for open.
+    assert tracker.update(closed, t0 + timedelta(minutes=89), HOLD, SETTLE) == (False, True)
+    assert tracker.update(closed, t0 + timedelta(minutes=90), HOLD, SETTLE) == (False, False)
+
+
+def test_tracker_closed_contact_returning_from_a_dropout_stays_closed():
+    t0 = dt_util.utcnow()
+    tracker = inputs.WindowTracker()
+    tracker.update({WINDOW: _st("off", t0 - timedelta(days=1))}, t0, HOLD, SETTLE)
+    back = t0 + timedelta(minutes=5)
+    tracker.observe(WINDOW, "unavailable", "off", back)
+    # Not open for control; learning pauses, as what happened in between is unknown.
+    assert tracker.update(
+        {WINDOW: _st("off", back)}, t0 + timedelta(minutes=15), HOLD, SETTLE
+    ) == (False, True)
 
 
 @pytest.mark.parametrize("gone", ["unavailable", "unknown", None])
@@ -251,18 +300,12 @@ async def test_control_resumes_at_close_and_learning_after_the_recovery(
     await coordinator.async_refresh()
     assert writes == []
 
-    # Just closed: not believed yet, still no write.
     hass.states.async_set(WINDOW, "off")
-    await coordinator.async_refresh()
-    res = coordinator.data["vt"]
-    assert res.window_open is True and writes == []
-
-    # Closed for half an hour: control is back with a fresh plan (there is no
-    # stale held setpoint) ...
-    core.windows.last_open -= WINDOW_CLOSE_CONFIRM
+    await hass.async_block_till_done()
     await coordinator.async_refresh()
     res = coordinator.data["vt"]
     assert res.window_open is False
+    # Control is back at once, with a fresh plan (no stale held setpoint) ...
     assert res.applied and len(writes) == 1
     # ... while the room recovers and nothing is learned yet.
     assert res.disturbance and res.disturbance_cause == "window"
@@ -291,11 +334,19 @@ async def test_false_closed_after_a_dropout_does_not_write(
 ):
     coordinator, core, writes = await _window_zone(hass, "on")
     core.model = _model()
-    for state in ("unavailable", "off", "off", "on"):
+    for state in ("unavailable", "on", "off", "off", "on"):
         hass.states.async_set(WINDOW, state)
+        await hass.async_block_till_done()
         await coordinator.async_refresh()
         assert coordinator.data["vt"].window_open is True
     assert writes == []
+
+    # Still closed when the settling time is over: believed, control is back.
+    hass.states.async_set(WINDOW, "off")
+    await hass.async_block_till_done()
+    core.windows.returned_at[WINDOW] -= timedelta(minutes=30)
+    await coordinator.async_refresh()
+    assert coordinator.data["vt"].window_open is False and len(writes) == 1
 
 
 async def test_missing_contact_pauses_learning_and_warns_once(

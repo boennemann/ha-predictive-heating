@@ -9,7 +9,8 @@ import logging
 import numpy as np
 
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 from homeassistant.util import dt as dt_util
 
@@ -62,8 +63,8 @@ from .const import (
     DISTURBANCE_DROP_MIN,
     DISTURBANCE_DROP_SIGMA,
     DISTURBANCE_HOLD,
-    WINDOW_CLOSE_CONFIRM,
     WINDOW_RECOVERY_HOLD,
+    WINDOW_RETURN_SETTLE,
     DOMAIN,
     DUTY_KH_MIN_FRACTION,
     DUTY_KH_PRIOR_K_PER_H,
@@ -285,6 +286,39 @@ class PredictiveHeatingCoordinator(DataUpdateCoordinator):
                 hourly_bias=model.hourly_bias.copy() if (model is not None and model.hourly_bias is not None) else np.zeros(24),
                 tw=model.tw if (model is not None and hasattr(model, 'tw')) else 0.0,
             )
+
+    def async_track_windows(self):
+        """Watch the window contacts for returns from a dropout.
+
+        A cycle only sees a contact's current state. That it was unavailable
+        in between -- after which a "closed" reading is not believed for a
+        while -- shows only in its state changes. Returns the unsubscribe
+        callback.
+        """
+        watched = sorted(
+            {
+                entity
+                for core in self._zones.values()
+                for entity in inputs.window_sensor_ids(
+                    core.config.get(CONF_WINDOW_SENSORS)
+                )
+            }
+        )
+        if not watched:
+            return lambda: None
+
+        @callback
+        def _changed(event) -> None:
+            entity_id = event.data["entity_id"]
+            old = getattr(event.data.get("old_state"), "state", None)
+            new = getattr(event.data.get("new_state"), "state", None)
+            for core in self._zones.values():
+                if entity_id in inputs.window_sensor_ids(
+                    core.config.get(CONF_WINDOW_SENSORS)
+                ):
+                    core.windows.observe(entity_id, old, new, dt_util.utcnow())
+
+        return async_track_state_change_event(self.hass, watched, _changed)
 
     def zone_param(self, zone_id: str, key: str, default):
         override = self.overrides.get(zone_id, {})
@@ -550,9 +584,8 @@ class PredictiveHeatingCoordinator(DataUpdateCoordinator):
         vent_now = self._read_optional_temp(self._global(CONF_VENTILATION_SENSOR))
         now = dt_util.utcnow()
 
-        # Window/door contacts: while one is open (and until its closing is
-        # confirmed) the zone neither learns nor writes a setpoint; learning
-        # stays frozen a while longer, while the room recovers.
+        # Window/door contacts: while one is open the zone neither learns nor
+        # writes a setpoint; learning stays frozen while the room recovers.
         window_sensors = inputs.window_sensor_ids(cfg.get(CONF_WINDOW_SENSORS))
         window_open = window_freeze = False
         if window_sensors:
@@ -572,7 +605,7 @@ class PredictiveHeatingCoordinator(DataUpdateCoordinator):
                 elif state is not None:
                     core.windows_missing.discard(entity)
             window_open, window_freeze = core.windows.update(
-                window_states, now, WINDOW_RECOVERY_HOLD, WINDOW_CLOSE_CONFIRM
+                window_states, now, WINDOW_RECOVERY_HOLD, WINDOW_RETURN_SETTLE
             )
 
         # Heat input u: measured duty (optionally scaled by the flow-temperature

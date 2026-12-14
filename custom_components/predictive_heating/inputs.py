@@ -708,28 +708,49 @@ class WindowTracker:
     """
 
     known: dict[str, bool] = field(default_factory=dict)
+    returned_at: dict[str, datetime] = field(default_factory=dict)
+    open_before: dict[str, bool] = field(default_factory=dict)
     last_open: datetime | None = None
     checked_at: datetime | None = None
 
+    def observe(self, entity_id: str, old, new, when: datetime) -> None:
+        """Note a state change of a contact (called for every change).
+
+        Kept are the value a contact had when it dropped out and the moment
+        it came back: a cycle sees the current state alone and can tell
+        neither that it follows a dropout nor what was true before it.
+        """
+        valid = (WINDOW_OPEN_STATE, WINDOW_CLOSED_STATE)
+        if old in valid and new not in valid:
+            self.open_before[entity_id] = old == WINDOW_OPEN_STATE
+        if new in valid and old not in valid:
+            self.returned_at[entity_id] = when
+
     def update(
-        self, states: dict, now: datetime, recovery, confirm=timedelta(0)
+        self, states: dict, now: datetime, recovery, settle=timedelta(0)
     ) -> tuple[bool, bool]:
         """Return ``(open, freeze)`` for this cycle.
 
-        ``open``: a contact is, or was last known to be, open, or the last
-        one closed less than ``confirm`` ago (a closing is only believed once
-        it has lasted: a contact can report a false "closed" after a dropout).
-        ``freeze``: no learning -- open, a contact is unknown, or the last one
-        closed less than ``recovery`` ago. A contact found closed that changed
-        state since the previous cycle counts as open until that change: this
-        catches a short airing between two cycles (and a contact coming back
-        from ``unavailable``, where what happened in between is not known).
+        ``open``: a contact is, or was last known to be, open. A contact that
+        was open and reads "closed" less than ``settle`` after coming back
+        from a dropout (see :meth:`observe`) stays open: it may not have
+        reported its real state yet. ``freeze``: no learning -- open, a contact
+        is unknown, or the last one closed less than ``recovery`` ago. A
+        contact found closed that changed state since the previous cycle counts
+        as open until that change: this catches a short airing between two
+        cycles (and a contact coming back from ``unavailable``, where what
+        happened in between is not known).
         """
         is_open = False
         unknown = False
         for entity_id, state in states.items():
             value = getattr(state, "state", None)
             if value == WINDOW_OPEN_STATE:
+                self.known[entity_id] = True
+            elif value == WINDOW_CLOSED_STATE and self._settling(
+                entity_id, now, settle
+            ):
+                # Open before the dropout: not believed yet.
                 self.known[entity_id] = True
             elif value == WINDOW_CLOSED_STATE:
                 changed = getattr(state, "last_changed", None)
@@ -752,14 +773,27 @@ class WindowTracker:
                 is_open = True
         for gone in set(self.known) - set(states):
             del self.known[gone]
+        for gone in set(self.returned_at) - set(states):
+            del self.returned_at[gone]
+        for gone in set(self.open_before) - set(states):
+            del self.open_before[gone]
         if is_open:
             self.last_open = now
         self.checked_at = now
-        closed_for = None if self.last_open is None else now - self.last_open
-        unconfirmed = closed_for is not None and closed_for < confirm
-        recovering = closed_for is not None and closed_for < recovery
-        is_open = is_open or unconfirmed
+        recovering = self.last_open is not None and now - self.last_open < recovery
         return is_open, is_open or unknown or recovering
+
+    def _settling(self, entity_id: str, now: datetime, settle) -> bool:
+        returned = self.returned_at.get(entity_id)
+        was_open = (
+            self.known.get(entity_id) is True
+            or self.open_before.get(entity_id) is True
+        )
+        return (
+            was_open
+            and returned is not None
+            and timedelta(0) <= now - returned < settle
+        )
 
 
 def relax_tw(tw: float, indoor: float, k_wa: float, steps: float) -> float:

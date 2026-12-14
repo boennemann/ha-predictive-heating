@@ -170,11 +170,14 @@ trips it, and its rows would be learned as the building's normal heat loss.
 - **While a contact is open** the zone writes no setpoint (the recommendation is what the
   thermostat already has) and learns nothing. A change of the setpoint by hand is still
   honoured as a manual override.
-- **After the last one closes** it still counts as open for 30 minutes, then control
-  resumes with a fresh plan. A closing is only believed once it has lasted: a contact
-  behind a bridge can report a false "closed" for a while after a dropout, and a setpoint
-  written in that gap would stay on the thermostat. Learning stays paused for 60 minutes
-  after the closing, while the room air recovers from the surfaces.
+- **When the last one closes** control resumes at once with a fresh plan; learning stays
+  paused for another 60 minutes while the room air recovers from the surfaces.
+- **A "closed" right after a dropout is not believed.** A contact that was open before it
+  went `unavailable`/`unknown` and reads closed within 30 minutes of coming back stays
+  open for that time. Contacts behind a bridge can report a false "closed" after the
+  bridge restarts, until their next telegram, and a setpoint written in that gap would
+  stay on the thermostat for the rest of the night. (Not covered: Home Assistant itself
+  restarting during such a false "closed"; what the contact read before is then unknown.)
 - `binary_sensor.*_disturbance_detected` is on during both phases; its `cause`
   attribute is `window` (or `temperature_drop` for the built-in detection) and
   `window_open` shows the contacts' state.
@@ -183,8 +186,7 @@ trips it, and its rows would be learned as the building's normal heat loss.
   exist does so for good, with a warning in the log. A contact found closed whose state
   changed since the previous cycle counts as closed just then. That catches a short airing
   between two update cycles, and it also means every dropout of a closed contact pauses
-  control for 30 and learning for 60 minutes (`train_now` does not apply this to dropouts
-  in the history).
+  learning for 60 minutes (`train_now` does not apply this to dropouts in the history).
 - The slow (wall/slab) node follows the measured room temperature during the pause, so
   the plan after a night with an open window starts from a cooled room, not from the
   evening before.
