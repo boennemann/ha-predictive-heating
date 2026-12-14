@@ -44,6 +44,7 @@ CONF_HEAT_INPUT_ATTRIBUTE = "heat_input_attribute"
 CONF_SETPOINT_LOOKAHEAD_MINUTES = "setpoint_lookahead_minutes"
 # Optional global inputs (house-level, not per zone).
 CONF_VENTILATION_SENSOR = "ventilation_sensor"
+CONF_WINDOW_SENSORS = "window_sensors"
 CONF_FLOW_TEMP_SENSOR = "flow_temp_sensor"
 CONF_FLOW_TEMP_REFERENCE_DELTA = "flow_temp_reference_delta"
 
@@ -194,6 +195,16 @@ DISTURBANCE_DROP_MIN = 0.5  # deg C; minimum drop-below-prediction to flag
 # Once a disturbance is flagged we freeze learning and hold the last good setpoint
 # for at least this long, or until the temperature recovers.
 DISTURBANCE_HOLD = timedelta(minutes=60)
+# Optional window/door contacts (per zone). While one is open the zone neither
+# learns nor writes a setpoint; after the last one closes, learning stays frozen
+# this long while the room air recovers from the surfaces (control resumes at
+# once).
+WINDOW_RECOVERY_HOLD = timedelta(minutes=60)
+# A contact counts as closed for control only once it has read closed this
+# long. Contacts behind a bridge can report a false "closed" for a while after
+# a dropout; a setpoint written in that gap would stay on the thermostat for
+# the rest of the night. Floor heating does not miss the half hour.
+WINDOW_CLOSE_CONFIRM = timedelta(minutes=30)
 
 # Number of parameters in the 3R2C two-node model.
 # [ka, ks, kh, kg, k_aw, k_wa, k_vent]

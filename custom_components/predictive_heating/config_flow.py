@@ -39,6 +39,7 @@ from .const import (
     CONF_UPDATE_INTERVAL,
     CONF_VENTILATION_SENSOR,
     CONF_WEATHER_ENTITY,
+    CONF_WINDOW_SENSORS,
     CONF_ALLOW_AUTONOMOUS_WRITES,
     CONF_ZONE_ENABLED,
     CONF_ZONE_ID,
@@ -92,6 +93,7 @@ ZONE_OPTIONAL_KEYS = (
     CONF_IRRADIANCE_SENSOR,
     CONF_SOLAR_FORECAST_ENTITIES,
     CONF_HEAT_INPUT_ENTITY,
+    CONF_WINDOW_SENSORS,
 )
 
 
@@ -252,6 +254,12 @@ def _zone_schema(defaults: dict[str, Any]) -> vol.Schema:
                 CONF_HEAT_INPUT_ATTRIBUTE,
                 default=defaults.get(CONF_HEAT_INPUT_ATTRIBUTE, ""),
             ): selector.TextSelector(),
+            _opt(
+                CONF_WINDOW_SENSORS,
+                defaults.get(CONF_WINDOW_SENSORS) or None,
+            ): selector.EntitySelector(
+                selector.EntitySelectorConfig(domain="binary_sensor", multiple=True)
+            ),
             vol.Optional(
                 CONF_SETPOINT_LOOKAHEAD_MINUTES,
                 default=defaults.get(

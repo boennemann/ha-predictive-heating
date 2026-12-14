@@ -161,6 +161,46 @@ one step for two consecutive cycles to be written, unless the plan switches betw
 heating and idle. Coasting still returns the comfort minimum. The "estimated heat-demand
 reduction" sensor is not computed for these zones (a duty is not a temperature offset).
 
+### Window contacts (per zone)
+`window_sensors`: one or more contact sensors (binary sensors, `on` = open) of the
+room's windows and doors to the outside. The built-in disturbance detection only sees a
+sudden temperature drop; a window that is tilted for hours cools the room slowly, never
+trips it, and its rows would be learned as the building's normal heat loss.
+
+- **While a contact is open** the zone writes no setpoint (the recommendation is what the
+  thermostat already has) and learns nothing. A change of the setpoint by hand is still
+  honoured as a manual override.
+- **After the last one closes** it still counts as open for 30 minutes, then control
+  resumes with a fresh plan. A closing is only believed once it has lasted: a contact
+  behind a bridge can report a false "closed" for a while after a dropout, and a setpoint
+  written in that gap would stay on the thermostat. Learning stays paused for 60 minutes
+  after the closing, while the room air recovers from the surfaces.
+- `binary_sensor.*_disturbance_detected` is on during both phases; its `cause`
+  attribute is `window` (or `temperature_drop` for the built-in detection) and
+  `window_open` shows the contacts' state.
+- `unavailable`/`unknown` keeps a contact's last known value. A contact that has not
+  reported since Home Assistant started pauses learning, not control; one that does not
+  exist does so for good, with a warning in the log. A contact found closed whose state
+  changed since the previous cycle counts as closed just then. That catches a short airing
+  between two update cycles, and it also means every dropout of a closed contact pauses
+  control for 30 and learning for 60 minutes (`train_now` does not apply this to dropouts
+  in the history).
+- The slow (wall/slab) node follows the measured room temperature during the pause, so
+  the plan after a night with an open window starts from a cooled room, not from the
+  evening before.
+- `train_now` applies the same rule to the recorder history, and skips the time before
+  a contact's first recorded reading. If that leaves no rows the current model is kept.
+  **Run `train_now` after adding or changing contacts**: the existing buffer still holds
+  the rows recorded with an open window. The input signature does not change, so nothing
+  is cleared automatically.
+
+HeatPilot does not stop the heating itself. Pair the contacts with whatever pauses your
+thermostat (its own window mode, or switching it off); a setback written to the setpoint
+by an automation looks like a manual change and starts the manual-override hold. In a
+room whose window is open every night, the night hours contribute no rows, so their
+hourly bias stays near zero, and the batch fit chains the remaining rows without knowing
+about the gaps.
+
 ### Flow temperature (global; affects zones with measured heat input)
 `flow_temp_sensor` + `flow_temp_reference_delta` (K, default 10). The effective input is
 `duty * max(0, T_flow - T_indoor) / ref`. A heating curve `T_flow = a + b * T_out` is fitted

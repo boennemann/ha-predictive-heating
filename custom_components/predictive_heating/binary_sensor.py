@@ -21,6 +21,7 @@ from .entity import PredictiveZoneEntity
 @dataclass(frozen=True, kw_only=True)
 class ZoneBinaryDescription(BinarySensorEntityDescription):
     value_fn: Callable[[ZoneResult], bool]
+    attr_fn: Callable[[ZoneResult], dict] | None = None
 
 
 BINARY_SENSORS: tuple[ZoneBinaryDescription, ...] = (
@@ -38,6 +39,7 @@ BINARY_SENSORS: tuple[ZoneBinaryDescription, ...] = (
         key="disturbance_detected",
         translation_key="disturbance_detected",
         value_fn=lambda z: z.disturbance,
+        attr_fn=lambda z: {"cause": z.disturbance_cause, "window_open": z.window_open},
     ),
     ZoneBinaryDescription(
         key="setpoint_in_sync",
@@ -78,3 +80,10 @@ class ZoneBinarySensor(PredictiveZoneEntity, BinarySensorEntity):
         if zone is None:
             return None
         return self.entity_description.value_fn(zone)
+
+    @property
+    def extra_state_attributes(self) -> dict | None:
+        zone = self.zone
+        if zone is None or self.entity_description.attr_fn is None:
+            return None
+        return self.entity_description.attr_fn(zone)

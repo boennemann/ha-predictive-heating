@@ -8,7 +8,7 @@ pass state objects (anything with ``.state`` / ``.attributes``) and datetimes.
 from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 import math
 
@@ -681,3 +681,136 @@ class ZoneInputs:
             self.solar_scale if self.solar_entities else None,
             self.flow_ref_delta,
         )
+
+
+# ------------------------------------------------------------ window contacts
+WINDOW_OPEN_STATE = "on"
+WINDOW_CLOSED_STATE = "off"
+
+
+def window_sensor_ids(value) -> tuple[str, ...]:
+    """Configured window/door contact entity ids of a zone, as a tuple."""
+    if not value:
+        return ()
+    if isinstance(value, str):
+        return (value,)
+    return tuple(e for e in value if e)
+
+
+@dataclass
+class WindowTracker:
+    """Open/closed memory of a zone's window contacts.
+
+    A contact that is ``unavailable``/``unknown`` (or missing) keeps its last
+    known value, so a bridge that drops out does not look like a closed window.
+    A contact that has never reported is *unknown*: learning is frozen (the
+    window may be open), control is not.
+    """
+
+    known: dict[str, bool] = field(default_factory=dict)
+    last_open: datetime | None = None
+    checked_at: datetime | None = None
+
+    def update(
+        self, states: dict, now: datetime, recovery, confirm=timedelta(0)
+    ) -> tuple[bool, bool]:
+        """Return ``(open, freeze)`` for this cycle.
+
+        ``open``: a contact is, or was last known to be, open, or the last
+        one closed less than ``confirm`` ago (a closing is only believed once
+        it has lasted: a contact can report a false "closed" after a dropout).
+        ``freeze``: no learning -- open, a contact is unknown, or the last one
+        closed less than ``recovery`` ago. A contact found closed that changed
+        state since the previous cycle counts as open until that change: this
+        catches a short airing between two cycles (and a contact coming back
+        from ``unavailable``, where what happened in between is not known).
+        """
+        is_open = False
+        unknown = False
+        for entity_id, state in states.items():
+            value = getattr(state, "state", None)
+            if value == WINDOW_OPEN_STATE:
+                self.known[entity_id] = True
+            elif value == WINDOW_CLOSED_STATE:
+                changed = getattr(state, "last_changed", None)
+                if changed is not None and changed > now:
+                    changed = now
+                changed_since = (
+                    changed is not None
+                    and self.checked_at is not None
+                    and changed > self.checked_at
+                )
+                if self.known.get(entity_id) is True or changed_since:
+                    stamp = changed if changed is not None else now
+                    if self.last_open is None or stamp > self.last_open:
+                        self.last_open = stamp
+                self.known[entity_id] = False
+            last = self.known.get(entity_id)
+            if last is None:
+                unknown = True
+            elif last:
+                is_open = True
+        for gone in set(self.known) - set(states):
+            del self.known[gone]
+        if is_open:
+            self.last_open = now
+        self.checked_at = now
+        closed_for = None if self.last_open is None else now - self.last_open
+        unconfirmed = closed_for is not None and closed_for < confirm
+        recovering = closed_for is not None and closed_for < recovery
+        is_open = is_open or unconfirmed
+        return is_open, is_open or unknown or recovering
+
+
+def relax_tw(tw: float, indoor: float, k_wa: float, steps: float) -> float:
+    """Slow-node temperature after ``steps`` model steps next to ``indoor``.
+
+    Closed form of ``T_w += k_wa * (T_a - T_w)`` for a constant room
+    temperature; ``steps`` may be fractional.
+    """
+    if steps <= 0:
+        return tw
+    k = min(1.0, max(0.0, float(k_wa)))
+    alpha = 1.0 - (1.0 - k) ** float(steps)
+    return float(tw) + alpha * (float(indoor) - float(tw))
+
+
+def window_freeze_blocks(
+    histories: list, start: datetime, end: datetime, recovery
+) -> list[tuple[datetime, datetime]]:
+    """Time spans of recorder history that must not be learned from.
+
+    ``histories`` holds one list of states per contact. A span is frozen
+    while a contact is open plus ``recovery`` afterwards, and from ``start``
+    until its first open/closed reading (unknown). ``unavailable`` keeps the
+    previous value, as in the live path.
+    """
+    blocks: list[tuple[datetime, datetime]] = []
+    for states in histories:
+        seen = False
+        opened_at = None
+        for state in sorted(states, key=lambda s: s.last_changed):
+            value = state.state
+            if value not in (WINDOW_OPEN_STATE, WINDOW_CLOSED_STATE):
+                continue
+            stamp = max(state.last_changed, start)
+            if not seen:
+                seen = True
+                if stamp > start:
+                    blocks.append((start, stamp))
+            if value == WINDOW_OPEN_STATE:
+                if opened_at is None:
+                    opened_at = stamp
+            elif opened_at is not None:
+                blocks.append((opened_at, stamp + recovery))
+                opened_at = None
+        if not seen:
+            blocks.append((start, end))
+        elif opened_at is not None:
+            blocks.append((opened_at, end + recovery))
+    return blocks
+
+
+def in_blocks(blocks: list, start: datetime, end: datetime) -> bool:
+    """Whether ``[start, end]`` overlaps one of ``blocks``."""
+    return any(b_start < end and b_end > start for b_start, b_end in blocks)

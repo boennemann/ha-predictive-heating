@@ -42,6 +42,7 @@ from .const import (
     CONF_TEMP_SENSOR,
     CONF_UPDATE_INTERVAL,
     CONF_VENTILATION_SENSOR,
+    CONF_WINDOW_SENSORS,
     CONF_WEATHER_ENTITY,
     CONF_ALLOW_AUTONOMOUS_WRITES,
     CONF_ZONE_ENABLED,
@@ -61,6 +62,8 @@ from .const import (
     DISTURBANCE_DROP_MIN,
     DISTURBANCE_DROP_SIGMA,
     DISTURBANCE_HOLD,
+    WINDOW_CLOSE_CONFIRM,
+    WINDOW_RECOVERY_HOLD,
     DOMAIN,
     DUTY_KH_MIN_FRACTION,
     DUTY_KH_PRIOR_K_PER_H,
@@ -156,6 +159,11 @@ class ZoneResult:
     baseline_heat_demand: float | None = None
     planned_heat_demand: float | None = None
     disturbance: bool = False
+    # "window" (a contact is open, unknown or just closed), "temperature_drop"
+    # (the residual heuristic) or None.
+    disturbance_cause: str | None = None
+    # State of the zone's window contacts; None when none are configured.
+    window_open: bool | None = None
     prediction_error: float | None = None
     applied_setpoint: float | None = None
     override_remaining_min: float | None = None
@@ -196,6 +204,9 @@ class _ZoneCore:
     last_buffer_obs: dict | None = None
     flow_curve: tuple[float, float, int] | None = None
     flow_unavailable_since: object | None = None
+    windows: inputs.WindowTracker = field(default_factory=inputs.WindowTracker)
+    freeze_tw_at: object | None = None
+    windows_missing: set = field(default_factory=set)
     sp_hysteresis: inputs.SetpointHysteresis = field(
         default_factory=inputs.SetpointHysteresis
     )
@@ -539,6 +550,31 @@ class PredictiveHeatingCoordinator(DataUpdateCoordinator):
         vent_now = self._read_optional_temp(self._global(CONF_VENTILATION_SENSOR))
         now = dt_util.utcnow()
 
+        # Window/door contacts: while one is open (and until its closing is
+        # confirmed) the zone neither learns nor writes a setpoint; learning
+        # stays frozen a while longer, while the room recovers.
+        window_sensors = inputs.window_sensor_ids(cfg.get(CONF_WINDOW_SENSORS))
+        window_open = window_freeze = False
+        if window_sensors:
+            window_states = {
+                entity: self.hass.states.get(entity) for entity in window_sensors
+            }
+            for entity, state in window_states.items():
+                # A contact that does not exist pauses learning for good: say so.
+                if state is None and entity not in core.windows_missing:
+                    core.windows_missing.add(entity)
+                    _LOGGER.warning(
+                        "Zone %s: window contact %s has no state; learning is "
+                        "paused until it reports",
+                        zone_id,
+                        entity,
+                    )
+                elif state is not None:
+                    core.windows_missing.discard(entity)
+            window_open, window_freeze = core.windows.update(
+                window_states, now, WINDOW_RECOVERY_HOLD, WINDOW_CLOSE_CONFIRM
+            )
+
         # Heat input u: measured duty (optionally scaled by the flow-temperature
         # lift) for zones with a heat-input entity, else the setpoint proxy.
         flow_now = None
@@ -585,6 +621,8 @@ class PredictiveHeatingCoordinator(DataUpdateCoordinator):
             ),
         )
 
+        result.window_open = window_open if window_sensors else None
+
         # 1) Disturbance detection from one-step residual.
         in_hold = core.disturbance_until is not None and now < core.disturbance_until
         disturbance = in_hold
@@ -625,17 +663,32 @@ class PredictiveHeatingCoordinator(DataUpdateCoordinator):
             drop_threshold = max(
                 DISTURBANCE_DROP_MIN, DISTURBANCE_DROP_SIGMA * scale
             )
-            if residual < -drop_threshold:
+            if window_freeze:
+                # The cause is known: the residual heuristic stays out of it.
+                pass
+            elif residual < -drop_threshold:
                 disturbance = True
                 core.disturbance_until = now + DISTURBANCE_HOLD
             elif in_hold and residual > -DISTURBANCE_DROP_MIN:
                 disturbance = False
                 core.disturbance_until = None
 
-            if not disturbance:
+            if not disturbance and not window_freeze:
                 core.residual_tracker.update(residual)
 
-        result.disturbance = disturbance
+        if window_freeze:
+            # A contact explains the deviation. No residual hold on top of it:
+            # its held setpoint would be hours old when the window closes, and
+            # control is to resume with a fresh plan at that moment.
+            disturbance = False
+            core.disturbance_until = None
+        # No learning in either case; only the residual hold pins the setpoint.
+        frozen = disturbance or window_freeze
+        result.disturbance = frozen
+        if window_freeze:
+            result.disturbance_cause = "window"
+        elif disturbance:
+            result.disturbance_cause = "temperature_drop"
 
         # ---- Step-spaced buffering for the stable batch fit ------------------
         if sample_ok:
@@ -647,7 +700,7 @@ class PredictiveHeatingCoordinator(DataUpdateCoordinator):
                 lb is not None
                 and (now - lb["time"]).total_seconds() >= 0.9 * step_min * 60
             )
-            if disturbance:
+            if frozen:
                 core.last_buffer_obs = None
             elif elapsed_ok:
                 hour = lb["time"].hour
@@ -679,7 +732,8 @@ class PredictiveHeatingCoordinator(DataUpdateCoordinator):
                     )
                     core.tw = core.model.tw
                 core.last_buffer_obs = None
-            if core.last_buffer_obs is None:
+            # A row never starts inside a window freeze.
+            if core.last_buffer_obs is None and not window_freeze:
                 core.last_buffer_obs = {
                     "indoor": indoor,
                     "t_out": t_out_now,
@@ -693,6 +747,22 @@ class PredictiveHeatingCoordinator(DataUpdateCoordinator):
             # Skipped for a missing u/sol: the next row must not start from an
             # observation taken before the gap.
             core.last_buffer_obs = None
+
+        # No row steps the slow node during a window freeze, which would leave
+        # it at its evening value for a whole night: let it follow the measured
+        # room temperature instead.
+        if window_freeze:
+            if core.model is not None and indoor is not None:
+                if core.freeze_tw_at is not None:
+                    core.tw = inputs.relax_tw(
+                        core.tw,
+                        indoor,
+                        core.model.k_wa,
+                        (now - core.freeze_tw_at).total_seconds() / (step_min * 60.0),
+                    )
+                core.freeze_tw_at = now
+        else:
+            core.freeze_tw_at = None
 
         # Cap the rolling buffer.
         max_samples = max(MIN_REFIT_SAMPLES, int(BUFFER_DAYS * 24 * 60 / step_min))
@@ -874,6 +944,9 @@ class PredictiveHeatingCoordinator(DataUpdateCoordinator):
 
         if disturbance and core.hold_setpoint is not None:
             recommended = core.hold_setpoint
+        if window_open and current_setpoint is not None:
+            # Never steer against an open window: leave the thermostat as it is.
+            recommended = current_setpoint
 
         result.recommended_setpoint = climate_io.quantise(recommended, core.runtime)
         result.applied_setpoint = current_setpoint
@@ -945,7 +1018,7 @@ class PredictiveHeatingCoordinator(DataUpdateCoordinator):
         )
         result.advisory = advisory
 
-        if not advisory:
+        if not advisory and not window_open:
             result.applied = await climate_io.async_write_setpoint(
                 self.hass, climate_entity, core.runtime, result.recommended_setpoint
             )
@@ -980,6 +1053,7 @@ class PredictiveHeatingCoordinator(DataUpdateCoordinator):
             core.last_obs = None
             core.last_buffer_obs = None
             core.disturbance_until = None
+            core.freeze_tw_at = None
             core.hold_setpoint = None
             core.model = None
             core.buffer = []

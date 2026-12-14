@@ -21,6 +21,7 @@ from .const import (
     CONF_TEMP_SENSOR,
     CONF_VENTILATION_SENSOR,
     CONF_WEATHER_ENTITY,
+    CONF_WINDOW_SENSORS,
     CONF_ZONE_ID,
     DEFAULT_STEP_MINUTES,
     DOMAIN,
@@ -28,6 +29,7 @@ from .const import (
     FLOW_TEMP_MIN,
     PLAUSIBLE_TEMP_MAX,
     PLAUSIBLE_TEMP_MIN,
+    WINDOW_RECOVERY_HOLD,
 )
 from . import inputs
 from .climate_io import setpoint_from_attributes
@@ -150,6 +152,10 @@ async def _bootstrap_zone(hass: HomeAssistant, coordinator, cfg: dict, days: int
         zi.flow_sensor if zi.flow_on else None,
     ):
         if extra and extra not in entity_ids:
+            entity_ids.append(extra)
+    window_sensors = inputs.window_sensor_ids(cfg.get(CONF_WINDOW_SENSORS))
+    for extra in window_sensors:
+        if extra not in entity_ids:
             entity_ids.append(extra)
 
     raw = await get_instance(hass).async_add_executor_job(
@@ -301,9 +307,26 @@ async def _bootstrap_zone(hass: HomeAssistant, coordinator, cfg: dict, days: int
         else None
     )
 
+    # Rows that touch an open window, its recovery, or a time before the
+    # contact's first reading are not learned from (same rule as the live path).
+    window_blocks = (
+        inputs.window_freeze_blocks(
+            [raw.get(entity, []) for entity in window_sensors],
+            start,
+            end,
+            WINDOW_RECOVERY_HOLD,
+        )
+        if window_sensors
+        else []
+    )
+    window_skipped = 0
+
     samples = []
     for k in range(n - 1):
         if indoor[k] is None or indoor[k + 1] is None:
+            continue
+        if window_blocks and inputs.in_blocks(window_blocks, grid[k], grid[k + 1]):
+            window_skipped += 1
             continue
         if zi.measured:
             if duty[k] is None or (zi.flow_on and flow[k] is None):
@@ -343,10 +366,13 @@ async def _bootstrap_zone(hass: HomeAssistant, coordinator, cfg: dict, days: int
             row = (*row, flow[k])
         samples.append(row)
 
-    if not samples and (zi.measured or zi.solar_entities):
+    if not samples and (zi.measured or zi.solar_entities or window_sensors):
+        # Keep the current model: fitting nothing would replace it with the prior.
         _LOGGER.warning(
-            "No usable history of the configured rich inputs for zone %s",
+            "No usable history of the configured rich inputs for zone %s "
+            "(%d rows skipped for open or unknown window contacts)",
             cfg.get(CONF_ZONE_ID),
+            window_skipped,
         )
         return
 
@@ -371,10 +397,12 @@ async def _bootstrap_zone(hass: HomeAssistant, coordinator, cfg: dict, days: int
     coordinator.store.set_signature(zone_id, zi.signature)
     coordinator.store.set_buffer(zone_id, [list(s) for s in samples])
     _LOGGER.info(
-        "Bootstrapped zone %s from %d samples (rmse=%s)",
+        "Bootstrapped zone %s from %d samples (rmse=%s, %d rows skipped for "
+        "window contacts)",
         zone_id,
         len(samples),
         model.rmse,
+        window_skipped,
     )
 
 
